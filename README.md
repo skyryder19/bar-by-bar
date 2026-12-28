@@ -1,0 +1,34 @@
+# Bar by Bar
+
+A piano practice page. Open a MusicXML score, connect a MIDI piano, and learn it a few bars at a time:
+listen, right hand, left hand, together, then in time with a grade for notes, timing and dynamics.
+
+`index.html` is the whole app in one file. Scores and progress stay in the browser that opened it.
+
+- **iPhone and iPad:** open it in a browser app with Web MIDI, such as MIDIWeb Browser. Safari and Chrome there have no Web MIDI.
+- **Computer:** open it in Chrome or Edge.
+- **No piano:** the on-screen keys work for trying it out.
+
+## How notes are judged
+
+| In the score | What the app does |
+| --- | --- |
+| Ties | One key press for the whole length |
+| Same key in both hands or voices at once | One press |
+| Grace notes, trills, turns, tremolo | Optional, never counted as wrong |
+| Free runs of 11 or more in a group, fermatas | Notes are graded; timing starts afresh afterwards |
+| Pedal | Heard in playback, not graded |
+| Note lengths | Not graded |
+| Dynamics | Graded only within 8 bars of a written mark |
+| Repeats | Not followed; you play the written bars once |
+
+## Working on it
+
+    npm install opensheetmusicdisplay@3.0.0
+    node build.mjs
+
+`src/engine.js` holds the score reader, the wait-for-me learner and the grader. `src/app.js` is the page.
+New ways to open a score (PDF, photo) go in `importers` in `src/app.js` and return MusicXML.
+Tests in `test/` need Playwright, and your own scores in `scores/`, which is never committed.
+
+Notation is drawn by OpenSheetMusicDisplay (BSD-3-Clause) with VexFlow (MIT) and JSZip (MIT). Notices are in `licenses/` and inside the page.

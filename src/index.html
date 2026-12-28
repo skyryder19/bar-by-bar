@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1C2622">
+<title>Bar by Bar</title>
+<meta name="claude:search" content="A piano practice app. Open a MusicXML score, hear a few bars, learn the right hand, the left hand, then both with the page waiting for each note, and play in time for a grade on notes, timing and dynamics. Shows sheet music with a moving band and a piano keyboard along the bottom. Piano lesson, sheet music trainer, practice tool.">
+<style>/*CSS*/</style>
+</head>
+<body>
+<div id="app">
+  <section id="library" class="screen">
+    <header class="lib-head">
+      <h1>Bar by Bar</h1>
+      <button class="midi" data-act="midi"><i></i><span></span></button>
+    </header>
+    <div id="lib-list"></div>
+    <div class="lib-add">
+      <label class="btn primary filebtn">Add a score<input id="file" type="file" multiple></label>
+      <p class="quiet">Open a MusicXML file (.musicxml, .xml or .mxl). It stays on this device.</p>
+    </div>
+  </section>
+
+  <section id="practice" class="screen" hidden>
+    <header class="top">
+      <button class="icon" data-act="library" aria-label="Back to your scores"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <h2 id="title"></h2>
+      <button class="midi" data-act="midi"><i></i><span></span></button>
+      <button class="icon" data-act="settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></button>
+    </header>
+    <nav class="passage">
+      <button class="icon" data-act="prev" aria-label="Previous passage"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button>
+      <button id="where" data-act="map"><b></b><span></span></button>
+      <button class="icon" data-act="next" aria-label="Next passage"><svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg></button>
+    </nav>
+    <div id="stage">
+      <div id="paper"><div id="sheet"></div></div>
+      <div id="count" hidden></div>
+    </div>
+    <p id="say" role="status" aria-live="polite"></p>
+    <div id="deck">
+      <ol id="path"></ol>
+      <div id="controls">
+        <div class="tempo" role="group" aria-label="Speed">
+          <button class="icon" data-act="slower" aria-label="Slower">−</button>
+          <button id="tempo" data-act="tempo"><b></b><span></span></button>
+          <button class="icon" data-act="faster" aria-label="Faster">+</button>
+        </div>
+        <button class="toggle" id="t-loop" data-act="loop" aria-pressed="false">Loop</button>
+        <button class="toggle" id="t-click" data-act="click" aria-pressed="false">Click</button>
+        <button class="btn primary" id="go" data-act="go"></button>
+      </div>
+    </div>
+    <div id="keys-wrap"><div id="keys"></div></div>
+  </section>
+
+  <div id="scrim" hidden></div>
+  <aside id="panel" hidden role="dialog" aria-modal="true"><button class="icon close" data-act="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><div id="panel-body"></div></aside>
+  <div id="toast" role="status" hidden></div>
+</div>
+<div id="osmd-host" aria-hidden="true"></div>
+<script>/*OSMD*/</script>
+<script>/*ENGINE*/</script>
+<script>/*APP*/</script>
+</body>
+</html>

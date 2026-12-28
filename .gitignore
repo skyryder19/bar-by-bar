@@ -1,0 +1,7 @@
+node_modules
+scores/
+*.mid
+*.musicxml
+*.mxl
+test/*.json
+dist*/
