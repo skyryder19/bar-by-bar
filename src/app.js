@@ -19,7 +19,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 10; // shown on the page, so it can be read back
+const VERSION = 11; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 const saveSet = () => { try { localStorage.setItem('barbybar-settings', JSON.stringify(set)); } catch (e) {} };
@@ -86,30 +86,50 @@ const Sound = {
 /* ================= MIDI ================= */
 const Midi = {
   acc:null, state:'none', name:'', heard:new Set(), recent:[], last:{}, log:[], listeners:new Set(),
-  async connect(quiet) {
+  got:0, notes:0, raw:[], changes:0, asked:0, auto:true, hooked:new WeakMap(), awake:new WeakSet(), err:'',
+  async connect(quiet, again) {
     if (!navigator.requestMIDIAccess) { this.state = 'unsupported'; ui(); return; }
-    if (this.acc) { this.scan(); return; }
-    try { this.acc = await navigator.requestMIDIAccess({sysex:false}); this.acc.onstatechange = () => this.scan(); this.scan(); setTimeout(() => this.scan(), 1500); }
-    catch (e) { this.state = 'denied'; if (!quiet) toast('This browser didn\'t allow MIDI. Allow it in the browser\'s settings for this page, then try again.'); ui(); }
+    if (this.acc && !again) { this.scan(); return; }
+    const t0 = now(); try {
+      this.asked++; const acc = await navigator.requestMIDIAccess({sysex:false}), old = this.acc; if (again === 'auto' && now() - t0 > 700) this.auto = false; // it stopped to ask, so don't do that again unasked
+      if (old && old !== acc) { old.onstatechange = null; old.inputs.forEach(i => { if (![...this.ports(acc)].includes(i)) this.unhook(i); }); }
+      this.acc = acc; acc.onstatechange = () => { this.changes++; if (!this.scanning) { this.scanning = true; try { this.scan(); } finally { this.scanning = false; } } }; this.scan(); setTimeout(() => this.scan(), 1500);
+    } catch (e) { this.err = String(e && (e.name || e.message) || e).slice(0, 80); if (again === 'auto') this.auto = false; if (this.acc) { this.scan(); return; } this.state = 'denied'; if (!quiet) toast('This browser didn\'t allow MIDI. Allow it in the browser\'s settings for this page, then try again.'); ui(); }
   },
-  inputs() { const o = []; if (this.acc) this.acc.inputs.forEach(i => { if (i.state !== 'disconnected') o.push(i); }); return o; },
+  /* Some browsers only list what was plugged in when the page asked, so ask afresh when the piano may have just arrived. */
+  refresh(why) { if (this.state === 'on' || this.busy || !navigator.requestMIDIAccess || (why === 'auto' && (!this.acc || !this.auto))) return Promise.resolve(); this.busy = true; return this.connect(true, why || 'asked').finally(() => { this.busy = false; }); },
+  ports(acc) { const o = []; if (acc) acc.inputs.forEach(i => o.push(i)); return o; },
+  inputs() { return this.ports(this.acc).filter(i => i.state !== 'disconnected' || this.awake.has(i)); },
   outputs() { const o = []; if (this.acc) this.acc.outputs.forEach(i => { if (i.state !== 'disconnected') o.push(i); }); return o; },
+  builtIn:i => /midiweb|session|network|through|bluetooth|idam|virtual/i.test(i.name || ''),
+  /* Each port is hooked up once: setting it again and again makes some browsers close and reopen it. */
+  hook(i) { if (this.hooked.has(i)) return; const f = e => this.msg(i, e); this.hooked.set(i, f); try { i.onmidimessage = f; } catch (e) { this.err = 'port: ' + e; } try { if (i.addEventListener) i.addEventListener('midimessage', f); } catch (e) {} try { const p = i.open && i.open(); if (p && p.catch) p.catch(e => { this.err = 'open: ' + (e && e.name || e); }); } catch (e) { this.err = 'open: ' + e; } },
+  unhook(i) { const f = this.hooked.get(i); if (!f) return; this.hooked.delete(i); try { i.onmidimessage = null; } catch (e) {} try { i.removeEventListener('midimessage', f); } catch (e) {} },
   scan() {
-    const ins = this.inputs(); ins.forEach(i => { i.onmidimessage = e => this.msg(i, e); });
+    const all = this.ports(this.acc); all.forEach(i => this.hook(i)); const ins = this.inputs();
     // Phones and computers list built-in ports with nothing plugged in, so a port counts as a piano only once it plays a note.
-    const was = this.state, played = ins.filter(i => this.heard.has(i.id)); for (const id of [...this.heard]) if (!ins.some(i => i.id === id)) this.heard.delete(id);
-    this.state = played.length ? 'on' : ins.length ? 'listed' : 'empty'; this.name = (played[0] || {}).name || '';
-    if (was === 'on' && this.state !== 'on') toast('Your piano disconnected. Check the cable.'); ui();
+    const was = this.state, played = ins.filter(i => this.heard.has(i.id)), found = ins.filter(i => !this.builtIn(i)); for (const id of [...this.heard]) if (!ins.some(i => i.id === id)) this.heard.delete(id);
+    this.state = played.length ? 'on' : found.length ? 'found' : ins.length ? 'listed' : 'empty'; this.name = (played[0] || found[0] || {}).name || '';
+    if (was === 'on' && this.state !== 'on') toast('Your piano disconnected. Check the cable.'); ui(); if (panelKind === 'midi' && was !== this.state) midiPanel(true);
   },
+  /* One event can carry several messages, with clock ticks in between, or leave out a repeated first byte. */
   msg(inp, e) {
-    if (set.input !== 'all' && inp.id !== set.input && this.inputs().some(i => i.id === set.input)) return;
-    const d = e.data; if (!d || d.length < 2) return; const cmd = d[0] & 0xF0; const n = now(); let t = e.timeStamp || e.receivedTime || n; if (!(n - t > -20 && n - t < 1500)) t = n;
-    if (cmd === 0x90 && d[2] > 0) {
-      const l = this.last[d[1]]; if (l && l.id !== inp.id && t - l.t < 12) return; this.last[d[1]] = {t, id:inp.id}; // some pianos send on two ports
-      if (!this.heard.has(inp.id)) { this.heard.add(inp.id); this.scan(); }
-      this.log.unshift({m:d[1], v:d[2], lag:n - t}); this.log.length = Math.min(this.log.length, 5); noteOn(d[1], d[2], t, 'midi');
-    } else if (cmd === 0x80 || cmd === 0x90) noteOff(d[1], 'midi');
+    const d = Array.from(e.data || []); if (!d.length) return; const n = now(), key = d.join() + '|' + e.timeStamp + '|' + inp.id; if (e === this.lastEv || (key === this.lastKey && (e.timeStamp || n - this.lastAt < 30))) return; this.lastEv = e; this.lastKey = key; this.lastAt = n; // heard twice, by both ways of listening
+    this.got++; if (d.some(b => b < 0xF8)) { this.raw.unshift(d.slice(0, 9).map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ') + (d.length > 9 ? ' …' : '')); this.raw.length = Math.min(this.raw.length, 3); }
+    if (panelKind === 'midi' && !this.show) this.show = setTimeout(() => { this.show = 0; const r = $('#midirep'); if (r) r.textContent = this.report(); }, 250);
+    let t = e.timeStamp || e.receivedTime || n; if (!(n - t > -20 && n - t < 1500)) t = n;
+    let st = 0, a = []; for (const b of d) { if (b >= 0xF8) continue; if (b >= 0x80) { st = b; a = []; continue; } if (!st) st = this.run && this.run[inp.id] || 0; if (!st || st >= 0xF0) continue; a.push(b); const need = (st & 0xE0) === 0xC0 ? 1 : 2; if (a.length === need) { this.one(inp, st & 0xF0, a[0], a[1], t, n); a = []; } }
+    if (st >= 0x80 && st < 0xF0) (this.run = this.run || {})[inp.id] = st;
   },
+  one(inp, cmd, k, v, t, n) {
+    if (set.input !== 'all' && inp.id !== set.input && this.inputs().some(i => i.id === set.input)) { if (cmd !== 0x90 || !v || this.heard.has(set.input)) return; set.input = 'all'; saveSet(); } // the chosen port has never played, and this one does
+    if (cmd === 0x90 && v > 0) {
+      const l = this.last[k]; if (l && l.id !== inp.id && t - l.t < 12) return; this.last[k] = {t, id:inp.id}; // some pianos send on two ports
+      this.notes++; if (inp.state === 'disconnected') this.awake.add(inp); /* it plays, whatever its label says */ if (!this.heard.has(inp.id)) { this.heard.add(inp.id); this.scan(); }
+      this.log.unshift({m:k, v, lag:n - t}); this.log.length = Math.min(this.log.length, 5); noteOn(k, v, t, 'midi');
+    } else if (cmd === 0x80 || cmd === 0x90) noteOff(k, 'midi');
+  },
+  report() { return [`Version ${VERSION}`, `MIDI: ${this.state}, asked ${this.asked}x, changes ${this.changes}`, ...this.ports(this.acc).map(i => `Port: ${i.name || 'unnamed'}${i.manufacturer ? ' (' + i.manufacturer + ')' : ''}, ${i.state || '?'}, ${i.connection || '?'}`), `Arrived: ${this.got} messages, ${this.notes} notes`, `Latest: ${this.raw.join(' | ') || 'none'}`, `Listening to: ${set.input === 'all' ? 'everything' : 'one chosen port'}`, `MIDI error: ${this.err || 'none'}`].join('\n'); },
   /* Where examples go when set to play through the piano: only a port that belongs to a piano we have heard. */
   out() { if (set.soundOut !== 'piano' || this.state !== 'on') return null; const key = n => (n || '').toLowerCase().replace(/\b(in|out|input|output|port|midi|usb|\d+)\b/g, '').replace(/[^a-z0-9]/g, ''); const k = this.inputs().filter(i => this.heard.has(i.id)).map(i => key(i.name)); return this.outputs().find(o => k.includes(key(o.name))) || null; },
   hush() { for (const o of this.outputs()) { try { if (o.clear) o.clear(); } catch (e) {} if (this.sent) for (const m of this.sent) try { o.send([0x80, m, 0]); } catch (e) {} try { o.send([0xB0, 64, 0]); o.send([0xB0, 123, 0]); } catch (e) {} } this.sent = null; }
@@ -124,16 +144,18 @@ let result = null;
 const STAGES = [['listen','Listen'],['R','Right'],['L','Left'],['B','Together'],['T','In time']];
 
 function ui() {
-  const on = Midi.state === 'on', listed = Midi.state === 'listed';
-  document.querySelectorAll('.midi').forEach(b => { b.classList.toggle('on', on); b.classList.toggle('listed', listed); b.querySelector('span').textContent = on ? (b.closest('.top') ? 'Piano' : 'Piano connected') : listed ? 'No piano yet' : 'No piano'; b.setAttribute('aria-label', on ? 'Piano connected: ' + Midi.name : listed ? 'No piano heard yet. Press a key on it.' : 'No piano connected'); });
+  const on = Midi.state === 'on', found = Midi.state === 'found', listed = found || Midi.state === 'listed';
+  document.querySelectorAll('.midi').forEach(b => { b.classList.toggle('on', on); b.classList.toggle('listed', listed); b.querySelector('span').textContent = on ? (b.closest('.top') ? 'Piano' : 'Piano connected') : found ? 'Press a key' : listed ? 'No piano yet' : 'No piano'; b.setAttribute('aria-label', on ? 'Piano connected: ' + Midi.name : found ? 'Found ' + Midi.name + '. Press a key on it.' : listed ? 'No piano heard yet. Press a key on it.' : 'No piano connected'); });
   if (panelKind === 'midi') midiPanel(true);
   if (!$('#library').hidden) { const n = $('#lib-notice'); if (n) n.outerHTML = midiNotice(); }
 }
-const midiNotice = () => Midi.state === 'on' ? '<div id="lib-notice" hidden></div>' : `<div id="lib-notice" class="notice"><b>${Midi.state === 'listed' ? 'No piano heard yet' : 'No piano connected'}</b>${midiHelp()}</div>`;
+const midiNotice = () => Midi.state === 'on' ? '<div id="lib-notice" hidden></div>' : `<div id="lib-notice" class="notice"><b>${midiHead()}</b>${midiHelp()}</div>`;
+const midiHead = () => Midi.state === 'on' ? 'Piano connected' : Midi.state === 'found' ? esc(Midi.name) + ' found' : Midi.state === 'listed' ? 'No piano heard yet' : 'No piano connected';
 function midiHelp() {
   if (PREVIEW) return 'This is a preview that can\'t reach a piano. Use the on-screen keys to try it.';
   if (Midi.state === 'unsupported') return /iPhone|iPad|Macintosh.*Mobile/.test(navigator.userAgent) || navigator.maxTouchPoints > 1 ? 'Safari and Chrome on iPhone can\'t hear a MIDI piano. Open this page in the free MIDIWeb Browser app. You can still try everything with the on-screen keys.' : 'This browser can\'t hear a MIDI piano. Open this page in Chrome or Edge. You can still try everything with the on-screen keys.';
   if (Midi.state === 'denied') return 'MIDI is blocked for this page. Allow it in the browser\'s settings, then reload.';
+  if (Midi.state === 'found') return 'Press any key on it to finish connecting.';
   if (Midi.state === 'listed') return 'Plug your piano in, turn it on and press any key. It shows as connected once I hear a note.';
   return 'Turn the piano on and plug its USB cable in. Until then you can use the on-screen keys.';
 }
@@ -524,7 +546,7 @@ function settingsPanel() {
 let sndNote = '', sndReport = '', testing = null;
 /* Three sounds by three routes, so what is heard shows where it goes quiet: the phone's own player, a bare beep, and the full piano sound. */
 const beepWav = (() => { const sr = 8000, n = 3600, b = new Uint8Array(44 + n), w = (o, t) => [...t].forEach((c, i) => { b[o + i] = c.charCodeAt(0); }), d = new DataView(b.buffer); w(0, 'RIFF'); d.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, sr, true); d.setUint32(28, sr, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); w(36, 'data'); d.setUint32(40, n, true); for (let i = 0; i < n; i++) b[44 + i] = 128 + 90 * Math.sin(2 * Math.PI * 440 * i / sr) * Math.min(1, i / 80, (n - i) / 400); let t = ''; for (const x of b) t += String.fromCharCode(x); return 'data:audio/wav;base64,' + btoa(t); })();
-function sndShow(t) { sndNote = t; const e = $('#snd'); if (e) e.textContent = t; const r = $('#sndrep'); if (r) { r.textContent = sndReport; r.hidden = !sndReport; $('#sndcopy').hidden = !sndReport; } }
+function sndShow(t) { sndNote = t; const e = $('#snd'); if (e) e.textContent = t; const r = $('#sndrep'); if (r) { r.textContent = sndReport; r.hidden = !sndReport; } }
 async function testSound(fresh) {
   if (run) { halt(); const k = panelKind; if (S) ready(); panelKind = k; } Metro.stop(); const id = testing = {}, mine = () => testing === id && !$('#panel').hidden; sndReport = '';
   let el = 'started'; try { const a = new Audio(beepWav); a.play().then(() => { el = 'played'; }, e => { el = 'refused: ' + (e.name || e); }); } catch (e) { el = 'failed: ' + (e.name || e); }
@@ -539,12 +561,15 @@ async function testSound(fresh) {
   sndShow('Which did you hear: 1 the low beep, 2 the high beep, 3 the four notes? If any was missing, send me the numbers you heard and this report.'); { const r = $('#sndrep'); if (r) r.scrollIntoView({block:'end'}); }
 }
 function restartSound() { return testSound(true); }
-async function copyReport() { try { await navigator.clipboard.writeText(sndReport); toast('Copied.'); } catch (e) { const r = document.createRange(); r.selectNodeContents($('#sndrep')); const g = getSelection(); g.removeAllRanges(); g.addRange(r); toast('Press and hold the report to copy it.'); } }
+async function copyReport() { try { await navigator.clipboard.writeText(Midi.report() + (sndReport ? '\n' + sndReport : '')); toast('Copied.'); } catch (e) { const r = document.createRange(); r.selectNodeContents($(sndReport ? '#sndrep' : '#midirep') || $('#panel-body')); const g = getSelection(); g.removeAllRanges(); g.addRange(r); toast('Press and hold the report to copy it.'); } }
 function midiPanel(update) {
-  const ins = Midi.inputs(), h = `<h3>${Midi.state === 'on' ? 'Piano connected' : Midi.state === 'listed' ? 'No piano heard yet' : 'No piano connected'}</h3><p>${Midi.state === 'on' ? esc(Midi.name || 'MIDI keyboard') + ' is ready. Press a few keys to check.' : midiHelp()}</p><div class="log" style="margin-top:12px">${Midi.log.length ? Midi.log.map(l => `${spell(l.m).padEnd(4)} loudness ${String(l.v).padStart(3)}`).join('\n') : 'Nothing heard yet.'}</div>
+  const ins = Midi.inputs(), on = Midi.state === 'on', no = Midi.state === 'unsupported', log = 'user-select:text;-webkit-user-select:text;min-height:0;font-size:12.5px';
+  const h = `<h3>${midiHead()}</h3><p>${on ? esc(Midi.name || 'MIDI keyboard') + ' is ready. Press a few keys to check.' : midiHelp()}</p><div class="log" style="margin-top:12px">${Midi.log.length ? Midi.log.map(l => `${spell(l.m).padEnd(4)} loudness ${String(l.v).padStart(3)}`).join('\n') : 'Nothing heard yet.'}</div>
+   ${on || no ? '' : '<div class="acts"><button class="btn primary" data-act="rescan">Look for the piano again</button></div>'}
    ${ins.length > 1 ? `<div class="row" style="margin-top:12px"><div>Listen to</div><select id="inp"><option value="all">Everything</option>${ins.map(i => `<option value="${esc(i.id)}" ${set.input === i.id ? 'selected' : ''}>${esc(i.name || 'Input')}</option>`).join('')}</select></div>` : ''}
-   ${ins.length ? `<p class="quiet" style="margin-top:10px">${ins.length > 1 ? 'Ports' : 'Port'} this browser lists: ${ins.map(i => esc(i.name || 'unnamed')).join(', ')}. Some are built in and aren't a piano.</p>` : ''}
-   <div class="acts"><button class="btn" data-act="testsound">Test the sound</button>${Midi.state === 'on' || Midi.state === 'unsupported' ? '' : '<button class="btn" data-act="rescan">Look again</button>'}<button class="btn" data-act="restartsound">Restart the sound</button></div><p id="snd" style="margin-top:12px">${esc(sndNote)}</p><div class="log" id="sndrep" style="margin-top:10px;user-select:text;-webkit-user-select:text" ${sndReport ? '' : 'hidden'}>${esc(sndReport)}</div><div class="acts"><button class="btn" id="sndcopy" data-act="copyreport" ${sndReport ? '' : 'hidden'}>Copy the report</button></div><p class="quiet" style="margin-top:12px">Version ${VERSION}</p>`;
+   ${no ? '' : `<h4>What arrives</h4><div class="log" id="midirep" style="${log}">${esc(Midi.report())}</div>`}
+   <h4>Sound</h4><div class="acts" style="margin-top:0"><button class="btn" data-act="testsound">Test the sound</button><button class="btn" data-act="restartsound">Restart the sound</button></div><p id="snd" style="margin-top:12px">${esc(sndNote)}</p><div class="log" id="sndrep" style="margin-top:10px;${log}" ${sndReport ? '' : 'hidden'}>${esc(sndReport)}</div>
+   <div class="acts"><button class="btn" id="sndcopy" data-act="copyreport">Copy the report</button></div><p class="quiet" style="margin-top:12px">Version ${VERSION}</p>`;
   if (update && panelKind === 'midi') { if (document.activeElement && document.activeElement.id === 'inp') return; $('#panel-body').innerHTML = h; } else panel('midi', h);
 }
 let calib = null;
@@ -584,7 +609,7 @@ for (const x of ['pointerup', 'pointercancel', 'blur']) addEventListener(x, letG
 
 /* ================= taps ================= */
 const acts = {
-  library:showLibrary, midi:() => { sndNote = ''; sndReport = ''; Midi.connect(); midiPanel(); }, testsound:() => testSound(), restartsound:restartSound, copyreport:copyReport, rescan:() => { Midi.acc = null; Midi.connect().then(() => midiPanel(true)); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
+  library:showLibrary, midi:() => { sndNote = ''; sndReport = ''; Midi.scan(); midiPanel(); Midi.refresh(Midi.acc ? 'auto' : 'asked').then(() => { if (panelKind === 'midi') midiPanel(true); }); }, testsound:() => testSound(), restartsound:restartSound, copyreport:copyReport, rescan:async () => { await Midi.refresh('asked'); midiPanel(true); toast(Midi.state === 'on' || Midi.state === 'found' ? 'Found ' + Midi.name + '.' : 'No piano found yet. Check that it is on and the cable is in all the way.'); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
   prev:() => goPassage(S.pi - 1), next:() => goPassage(S.custom ? S.pi : S.pi + 1), slower:() => setBpm(bpm() - 1), faster:() => setBpm(bpm() + 1), tempo:tempoPanel, loop:() => { S.loop = !S.loop; refresh(); }, click:toggleClick, metro:() => { if (Metro.src === 'try') Metro.stop(); else { if (run) { halt(); const k = panelKind; ready(); panelKind = k; } Metro.start('try', () => S.from); } tempoSync(); },
   go:() => { if (run) { run.kind === 'perform' ? finishPerform(true) : (halt(), ready()); return; } if (S.next === 'stage') { setStage(nextStage()); return; } if (S.next === 'passage') { goPassage(S.pi + 1); return; } S.stage === 'listen' ? startListen() : S.stage === 'T' ? startPerform() : startLearn(); },
   again:() => { closePanel(); startPerform(); }, up:() => { setTempo(Math.min(100, S.tempo + 10)); closePanel(); startPerform(); }, editpass:editPassages, savepass:savePassages, 'cal-time':calTime, 'cal-touch':calTouch, backup, demo:async () => openScore(await addXml(demoXml(), 'Example'))
@@ -608,7 +633,7 @@ addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', 
 for (const x of ['pointerup', 'touchend', 'keydown']) addEventListener(x, () => { if (Sound.ctx && (Sound.stale || Sound.ctx.state !== 'running')) Sound.start(); }, true); // any tap can wake the sound
 const K = $('#keys'); K.addEventListener('pointerdown', keyDown); for (const x of ['pointerup', 'pointercancel']) addEventListener(x, keyUp);
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(async () => { if (!S || !S.score) return; const busy = run && run.kind; if (busy === 'learn') { const L = run.L; await draw(); buildKeys(); cur = null; for (let i = 0; i < L.i; i++) L.steps[i].notes.forEach(n => tint(n, n.hand === 'L' ? '#A65E00' : '#2B5FB3')); showStep(); return; } if (busy) halt(); await draw(); buildKeys(); if (result) showMarks(result); else ready(); }, 250); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) { Sound.stale = true; Metro.stop(); if (panelKind === 'tempo') tempoSync(); if (run && run.kind !== 'learn') { halt(); if (S) ready(); } } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) Midi.refresh('auto'); if (document.hidden) { Sound.stale = true; Metro.stop(); if (panelKind === 'tempo') tempoSync(); if (run && run.kind !== 'learn') { halt(); if (S) ready(); } } });
 
 /* A short tune of our own, so the page can be tried before adding a score. */
 function demoXml() {
@@ -619,5 +644,6 @@ function demoXml() {
 }
 window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store};
 $('#version').textContent = 'Version ' + VERSION;
+setInterval(() => { if (!document.hidden && Midi.acc && Midi.state !== 'on') { const k = Midi.ports(Midi.acc).map(i => i.id + i.name + i.state).join(); if (k !== Midi.seen) { Midi.seen = k; Midi.scan(); } } }, 1500); // for browsers that add a piano without saying so
 (async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); })();
 })();
