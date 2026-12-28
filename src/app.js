@@ -19,7 +19,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const defaults = {tempoClick:true, learnClick:false, hints:'always', strict:'normal', layout:'auto', size:1, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
+const defaults = {tempoClick:true, learnClick:false, clickVol:70, hints:'always', strict:'normal', layout:'auto', size:1, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 const saveSet = () => { try { localStorage.setItem('barbybar-settings', JSON.stringify(set)); } catch (e) {} };
 
@@ -39,11 +39,14 @@ const Sound = {
       try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} // plays even with the ringer off
       this.ctx = new AC({latencyHint:'interactive'}); this.stale = false; this.seen = null; this.ctx.onstatechange = () => soundChanged(); this.out = this.ctx.createGain(); this.out.gain.value = 1.9;
       const c = this.ctx.createDynamicsCompressor(); c.threshold.value = -14; c.knee.value = 10; c.ratio.value = 9; c.attack.value = .002; c.release.value = .15; this.out.connect(c);
-      const l = this.lim = this.ctx.createDynamicsCompressor(), m = this.ctx.createGain(); l.threshold.value = -5; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .001; l.release.value = .06; m.gain.value = .74; c.connect(l); l.connect(m); m.connect(this.ctx.destination); // keeps a click on top of a big chord from crackling
+      const l = this.lim = this.ctx.createDynamicsCompressor(), m = this.ctx.createGain(); l.threshold.value = -5; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .001; l.release.value = .06; m.gain.value = .86; this.music = this.ctx.createGain(); this.clicks = this.ctx.createGain(); c.connect(this.music); this.music.connect(l); this.clicks.connect(l); l.connect(m); m.connect(this.ctx.destination); // keeps a click on top of a big chord from crackling
+      this.mix(true);
     }
     if (this.ctx.state !== 'running') try { this.ctx.resume().catch(() => {}); } catch (e) {}
     return this.ctx;
   },
+  /* The metronome's share of the sound. Past the middle, the app's own piano also steps back, so the click stands out without distorting. */
+  mix(now) { if (!this.music) return; const v = E.clamp(set.clickVol, 0, 100) / 100, on = !!Metro.src || (S && clickOn()), a = [[this.clicks, 1.5 * v ** 1.6], [this.music, on ? 1 - .75 * Math.max(0, v - .4) / .6 : 1]]; for (const [g, x] of a) if (now) g.gain.value = x; else { g.gain.cancelScheduledValues(0); g.gain.setTargetAtTime(x, this.ctx.currentTime, .03); } },
   /* True once the clock is really moving. */
   async alive() { for (let i = 0; i < 24; i++) { const c = this.ctx, t = c.currentTime; await wait(25); if (c.state === 'running' && c.currentTime > t) return true; if (i === 8 && c.state !== 'running') try { c.resume().catch(() => {}); } catch (e) {} } return false; },
   /* A struck-string tone, made on the device: stretched partials, bass rings longer. */
@@ -69,8 +72,12 @@ const Sound = {
     const h = {s, g, end:x => { g.gain.cancelScheduledValues(x); g.gain.setValueAtTime(v, x); g.gain.setTargetAtTime(0, x, .07); try { s.stop(x + .5); } catch (e) {} }};
     if (off !== undefined) h.end(Math.max(off, t + .03)); this.live.add(h); s.onended = () => this.live.delete(h); return h;
   },
-  /* The metronome: the first beat of the bar rings an octave and a fifth above the others. */
-  tick(t, down) { const c = this.ctx, o = c.createOscillator(), g = c.createGain(), v = down ? .8 : .7, d = down ? .16 : .07; o.type = 'triangle'; o.frequency.value = down ? 2100 : 700; g.gain.setValueAtTime(v, t); g.gain.setValueAtTime(v, t + .012); g.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(g); g.connect(this.lim); o.start(t); o.stop(t + d + .01); const h = {s:o, g}; this.live.add(h); o.onended = () => this.live.delete(h); return h; },
+  /* The metronome: the first beat of the bar rings more than an octave above the others. */
+  tick(t, down) {
+    const c = this.ctx, o = c.createOscillator(), o2 = c.createOscillator(), g = c.createGain(), h2 = c.createGain(), d = down ? .17 : .1, f = down ? 2200 : 1000; o.type = 'triangle'; o.frequency.value = f; o2.type = 'square'; o2.frequency.value = f; h2.gain.value = .3;
+    g.gain.setValueAtTime(.7, t); g.gain.setValueAtTime(.7, t + .02); g.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(g); o2.connect(h2); h2.connect(g); g.connect(this.clicks); for (const x of [o, o2]) { x.start(t); x.stop(t + d + .01); }
+    const h = {s:o, g}; this.live.add(h); o.onended = () => this.live.delete(h); return h;
+  },
   hush() { const c = this.ctx; if (!c) return; for (const h of this.live) { try { h.g.gain.cancelScheduledValues(0); h.g.gain.setTargetAtTime(0, c.currentTime, .03); h.s.stop(c.currentTime + .15); } catch (e) {} } this.live.clear(); },
   lag() { return this.ctx ? (this.ctx.outputLatency || this.ctx.baseLatency || 0) * 1000 : 0; }
 };
@@ -225,7 +232,7 @@ function refresh() {
   const d = passDone(S.from, S.to);
   $('#path').innerHTML = STAGES.map(([k, n]) => `<li><button data-stage="${k}" class="${d[k] ? 'done' : ''} ${S.stage === k ? 'cur-stage' : ''}" ${stageOn(k) ? '' : 'disabled'} ${S.stage === k ? 'aria-current="step"' : ''} aria-label="${n}${d[k] ? ', done' : ''}">${n}</button></li>`).join('');
   $('#tempo b').textContent = bpm(); $('#tempo span').textContent = 'bpm'; $('#tempo').setAttribute('aria-label', `Speed: ${bpm()} beats a minute, ${pct()}% of the written speed`);
-  $('#t-loop').setAttribute('aria-pressed', S.loop); $('#t-click').setAttribute('aria-pressed', clickOn());
+  $('#t-loop').setAttribute('aria-pressed', S.loop); $('#t-click').setAttribute('aria-pressed', clickOn()); Sound.mix();
   const g = $('#go'); g.textContent = run ? 'Stop' : S.next === 'stage' ? 'Next: ' + nextStageName() : S.next === 'passage' ? 'Next passage' : S.stage === 'listen' ? 'Play' : 'Start';
   if (S.osmd) dimHands();
 }
@@ -349,12 +356,12 @@ function voice(ev, t, r) { const o = Midi.out(); if (o) { const p = t => now() +
 const Metro = {
   timer:0, id:null, src:null, live:[],
   async start(src, bar) {
-    this.stop(); Sound.start(); const id = this.id = {}; this.src = src; if (!await Sound.alive()) { if (this.id === id) { this.stop(); Sound.stale = true; toast('The sound didn\'t start. Tap it again.'); } return; } if (this.id !== id) return;
+    this.stop(); Sound.start(); const id = this.id = {}; this.src = src; Sound.mix(); if (!await Sound.alive()) { if (this.id === id) { this.stop(); Sound.stale = true; toast('The sound didn\'t start. Tap it again.'); } return; } if (this.id !== id) return;
     let next = Sound.ctx.currentTime + .1, i = 0; const f = () => { if (this.id !== id || !S) return; const c = Sound.ctx.currentTime; if (next < c - .3) next = c + .05;
       while (next < c + .15) { const w = E.written(S.score, bar()); if (i >= w.beats) i = 0; this.live.push(Sound.tick(Math.max(c, next), i === 0)); if (this.live.length > 8) this.live.shift(); i++; next += w.beat * 100 / S.tempo; } };
     f(); this.timer = setInterval(f, 40);
   },
-  stop() { clearInterval(this.timer); this.id = null; this.src = null; if (Sound.ctx) for (const h of this.live) try { h.g.gain.cancelScheduledValues(0); h.g.gain.value = 0; h.s.stop(); } catch (e) {} this.live = []; }
+  stop() { clearInterval(this.timer); this.id = null; this.src = null; if (Sound.ctx) for (const h of this.live) try { h.g.gain.cancelScheduledValues(0); h.g.gain.value = 0; h.s.stop(); } catch (e) {} this.live = []; Sound.mix(); }
 };
 const learnMetro = () => Metro.start('learn', () => run && run.L ? (run.L.step || run.L.steps[0]).m : S.from);
 function toggleClick() {
@@ -542,6 +549,7 @@ function tempoPanel() {
    <p id="tv" style="text-align:center"></p><input type="range" id="trange" min="${bpmMin()}" max="${bpmMax()}" step="1" aria-label="Speed">
    <div class="acts">${[50, 70, 85, 100].map(x => `<button class="btn" data-tempo="${x}">${x === 100 ? 'Written' : x + '%'}</button>`).join('')}</div>
    <div class="row" style="margin-top:16px"><div>Metronome<small id="mt"></small></div><button class="toggle" id="p-click" data-act="click"></button></div>
+   <div class="row vol"><label for="cvol">Metronome volume</label><input type="range" id="cvol" min="0" max="100" step="5" value="${set.clickVol}"></div>
    <div class="acts"><button class="btn" id="p-try" data-act="metro"></button></div>`); tempoSync();
 }
 function tempoSync(typing) {
@@ -572,8 +580,8 @@ document.addEventListener('click', async e => {
     else if (d.set) { let v = d.v === 'true' ? true : d.v === 'false' ? false : d.v; if (d.set === 'hand') { S.hand = v; if (S.stage !== 'listen') S.stage = 'T'; } else { set[d.set] = v; saveSet(); } b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (d.set === 'layout' || d.set === 'size') await draw(); halt(); const k = panelKind; ready(); panelKind = k; }
   } catch (err) { console.error(err); toast(err.message || 'Something went wrong. Try again.'); }
 });
-document.addEventListener('input', e => { if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });
-document.addEventListener('change', e => { if (e.target.id === 'bpm') { if (+e.target.value > 0) setBpm(+e.target.value); else tempoSync(); } });
+document.addEventListener('input', e => { if (e.target.id === 'cvol') { set.clickVol = +e.target.value; saveSet(); Sound.mix(); } if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });
+document.addEventListener('change', e => { if (e.target.id === 'cvol' && !Metro.src && !(run && set.tempoClick)) { Sound.start(); Sound.mix(); Sound.alive().then(ok => { if (ok) Sound.tick(Sound.ctx.currentTime + .06, true); }); } if (e.target.id === 'bpm') { if (+e.target.value > 0) setBpm(+e.target.value); else tempoSync(); } });
 document.addEventListener('keydown', e => { if (e.target.id === 'bpm' && e.key === 'Enter') { e.target.blur(); return; } if (e.key === 'Escape') closePanel(); else if (e.key === ' ' && S && $('#panel').hidden && !/BUTTON|INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); acts.go(); } });
 async function take(files) { let last = null, ok = 0; for (const f of files) { try { const id = await addFile(f); ok++; if (id) last = id; } catch (e) { console.error(e); toast(e.message, 6000); } } if (last && ok === 1) await openScore(last); else if (ok) showLibrary(); }
 $('#file').addEventListener('change', async e => { const f = [...e.target.files]; e.target.value = ''; await take(f); });
