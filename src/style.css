@@ -19,6 +19,7 @@ h1,h2,h3,p,ol{margin:0;padding:0}
 .filebtn{position:relative;overflow:hidden;cursor:pointer}.filebtn input{position:absolute;inset:0;opacity:0;font-size:60px;cursor:pointer}
 .midi{display:flex;align-items:center;gap:7px;min-height:44px;padding:0 10px;font-size:14px;font-weight:600;white-space:nowrap}
 .midi i{width:10px;height:10px;border-radius:50%;border:2px solid var(--bad);flex:none}
+.midi.listed i{border-color:var(--warn)}
 .midi.on i{background:var(--good);border-color:var(--good)}
 
 /* library */
