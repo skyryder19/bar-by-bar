@@ -248,10 +248,12 @@ async function drawNow() {
 }
 function render(o, host, ch, mode, W, zoom) {
   host.style.width = (mode === 'line' ? 4000 : W) + 'px'; host.innerHTML = '';
-  if (o.drawer && o.drawer.Backends) o.drawer.Backends.forEach(b => b.removeFromContainer = () => {});
   const f = S.score.firstNo; const R = o.EngravingRules; R.RenderSingleHorizontalStaffline = mode === 'line'; R.PageTopMargin = mode === 'line' ? 1.5 : 1; R.PageBottomMargin = 1; R.PageLeftMargin = 1.6; R.PageRightMargin = 1;
   o.setOptions({drawFromMeasureNumber:ch.a + f, drawUpToMeasureNumber:ch.b + f, renderSingleHorizontalStaffline:mode === 'line'});
-  o.zoom = zoom; o.render(); const svg = host.querySelector('svg'); ch.svg = svg; ch.el.innerHTML = ''; ch.el.appendChild(svg);
+  o.zoom = zoom; o.render();
+  // The library empties its last drawing before making the next one. Each stretch of bars stays on the page, so take the drawing off its list.
+  o.drawer.Backends.length = 0;
+  const svg = host.querySelector('svg'); ch.svg = svg; ch.el.innerHTML = ''; ch.el.appendChild(svg);
   ch.refs = []; const ML = o.GraphicSheet.MeasureList;
   for (let m = ch.a; m <= ch.b; m++) (ML[m] || []).forEach((gm, si) => { if (!gm) return; for (const se of gm.staffEntries) for (const ve of se.graphicalVoiceEntries) for (const n of ve.notes) {
     const sn = n.sourceNote; if (!sn || sn.isRest() || !n.getSVGGElement) continue; const g = n.getSVGGElement(); if (!g) continue; const heads = g.querySelectorAll('.vf-notehead'); const hd = heads[n.vfnoteIndex || 0] || heads[0]; if (!hd) continue;
