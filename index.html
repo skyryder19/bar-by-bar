@@ -962,7 +962,7 @@ async function openScore(id) {
   S.passages = prog.passages || (plan && readPassages(plan.list).out) || E.autoPassages(score, 4); S.pi = E.clamp(prog.pi || 0, 0, S.passages.length - 1);
   rec.opened = Date.now(); Store.put('scores', rec).catch(() => {});
   const {OpenSheetMusicDisplay} = opensheetmusicdisplay;
-  S.osmd = new OpenSheetMusicDisplay('osmd-host', {backend:'svg', autoResize:false, drawTitle:false, drawSubtitle:false, drawComposer:false, drawLyricist:false, drawCredits:false, drawPartNames:false, drawPartAbbreviations:false, drawMeasureNumbers:true, measureNumberInterval:1, followCursor:false});
+  S.osmd = new OpenSheetMusicDisplay('osmd-host', {backend:'svg', autoResize:false, drawTitle:false, drawSubtitle:false, drawComposer:false, drawLyricist:false, drawCredits:false, drawPartNames:false, drawPartAbbreviations:false, drawMeasureNumbers:true, autoBeam:!/<beam[ >]/.test(rec.xml), measureNumberInterval:1, followCursor:false});
   await S.osmd.load(score.engraveXml);
   if (score.notices.length) toast(score.notices.join(' '), 5000);
   await goPassage(S.pi, true);
@@ -1307,7 +1307,7 @@ function demoXml() {
   return `<?xml version="1.0"?><score-partwise version="3.1"><work><work-title>Example: a short walk</work-title></work><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${R.map((r, i) => `<measure number="${i + 1}">${i ? '' : '<attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><direction placement="above"><direction-type><words>Easy</words></direction-type><staff>1</staff><sound tempo="96"/></direction>'}${dyn[i] ? `<direction placement="below"><direction-type><dynamics><${dyn[i]}/></dynamics></direction-type><staff>1</staff></direction>` : ''}${r.split(' ').map(x => n(x, 1, 1)).join('')}<backup><duration>8</duration></backup>${L[i].split(' ').map(x => n(x, 5, 2)).join('')}</measure>`).join('')}</part></score-partwise>`;
 }
 window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store};
-(async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); Midi.connect(true); })();
+(async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); })();
 })();
 </script>
 </body>
