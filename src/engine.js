@@ -109,7 +109,7 @@ function parseScore(xmlText) {
         else if (tag === 'sound') { const t = parseFloat(el.getAttribute('tempo')); if (t > 0) items.push({k:'tempo', q:pos, bpm:t}); }
         else if (tag === 'direction') {
           const q = pos + num(el, 'offset', 0) / div;
-          const staff = num(el, 'staff', 1) + staffBase; let sTempo = null, sDyn = null;
+          const staff = num(el, 'staff', 1) + staffBase; let sTempo = null, sDyn = null, mTempo = null, unit = null;
           for (const s of kids(el, 'sound')) {
             const t = parseFloat(s.getAttribute('tempo')); if (t > 0) sTempo = t;
             const d = parseFloat(s.getAttribute('dynamics')); if (d > 0) sDyn = d;
@@ -118,9 +118,9 @@ function parseScore(xmlText) {
           let words = '';
           for (const dt of kids(el, 'direction-type')) for (const x of dt.children) {
             if (x.tagName === 'words') words += ' ' + x.textContent;
-            else if (x.tagName === 'metronome' && sTempo === null) {
+            else if (x.tagName === 'metronome') {
               const u = {whole:4,half:2,quarter:1,eighth:.5,'16th':.25}[txt(x, 'beat-unit')], pm = num(x, 'per-minute', NaN);
-              if (u && pm > 0) sTempo = pm * u * (kid(x, 'beat-unit-dot') ? 1.5 : 1);
+              if (u && pm > 0) { unit = u * (kid(x, 'beat-unit-dot') ? 1.5 : 1); mTempo = pm * unit; }
             } else if (x.tagName === 'dynamics') for (const d of x.children) {
               const n = d.tagName === 'other-dynamics' ? d.textContent.trim() : d.tagName;
               if (DYN[n] !== undefined) items.push({k:'dyn', q, level:DYN[n], staff});
@@ -129,7 +129,7 @@ function parseScore(xmlText) {
             } else if (x.tagName === 'wedge') items.push({k:'wedge', q, type:x.getAttribute('type'), n:(x.getAttribute('number')||'1') + ':' + staff, staff});
             else if (x.tagName === 'pedal') items.push({k:'ped', q, type:x.getAttribute('type')});
           }
-          if (sTempo) items.push({k:'tempo', q, bpm:sTempo});
+          if (sTempo || mTempo) items.push({k:'tempo', q, bpm:sTempo || mTempo, unit});
           const lw = words.toLowerCase();
           if (sDyn) items.push({k:'dyn', q, level:velToLevel(sDyn * .9), staff, soft:true});
           if (/cresc/.test(lw) && !/decresc/.test(lw)) items.push({k:'ramp', q, dir:1, staff});
@@ -185,7 +185,7 @@ function parseScore(xmlText) {
     if (it.k === 'note') { it.m = m.i; it.rq = it.q; it.q = q;
       if (it.grace) it.mainQ = it.graceTo === -1 ? m.start + m.len : m.start + it.graceTo;
       raw.push(it); }
-    else if (it.k === 'tempo') tempos.push({q, bpm:it.bpm});
+    else if (it.k === 'tempo') tempos.push({q, bpm:it.bpm, unit:it.unit || null});
     else if (it.k === 'dyn' || it.k === 'ramp') dynMarks.push({...it, q});
     else if (it.k === 'wedge') wedges.push({...it, q});
     else if (it.k === 'ped') pedals.push({q, type:it.type});
@@ -227,8 +227,9 @@ function parseScore(xmlText) {
   const gr = {}; notes.filter(n => n.grace).forEach(n => { const k = n.voice + '|' + n.mainQ; (gr[k] = gr[k] || []).push(n); });
   for (const k in gr) { const g = gr[k]; g.forEach((n, i) => { n.graceBack = g.length - i; n.q = n.mainQ; }); }
 
-  if (!tempos.length || tempos[0].q > EPS) tempos.unshift({q:0, bpm:tempos.length ? tempos[0].bpm : 100});
+  if (!tempos.length || tempos[0].q > EPS) tempos.unshift({q:0, bpm:tempos.length ? tempos[0].bpm : 100, unit:tempos.length ? tempos[0].unit : null});
   tempos.sort((a, b) => a.q - b.q);
+  tempos.forEach((t, i) => { if (!t.unit && i) t.unit = tempos[i-1].unit; }); // the note value the score counts its speed in
   let sec = 0; tempos.forEach((t, i) => { if (i) sec += (t.q - tempos[i-1].q) * 60 / tempos[i-1].bpm; t.sec = sec; });
   const tempoAt = q => { let r = tempos[0]; for (const t of tempos) { if (t.q <= q + 1e-6) r = t; else break; } return r; };
   const secAt = q => { const t = tempoAt(q); return t.sec + (q - t.q) * 60 / t.bpm; };
@@ -493,14 +494,16 @@ function performance_(score, from, to, hand, speed) {
 }
 function clicks(score, from, to, speed) {
   const q0 = score.measures[from].start, out = [];
-  for (let m = from; m <= to; m++) { const M = score.measures[m]; for (let b = 0, q = 0; q < M.len - EPS; q += M.beatQ, b++) out.push({t:(score.secAt(M.start + q) - score.secAt(q0)) / speed, down:b === 0, q:M.start + q}); }
+  for (let m = from; m <= to; m++) { const M = score.measures[m], short = M.implicit && M.len < M.beats * 4 / M.beatType - EPS; for (let b = 0, q = 0; q < M.len - EPS; q += M.beatQ, b++) out.push({t:(score.secAt(M.start + q) - score.secAt(q0)) / speed, down:b === 0 && !short, q:M.start + q}); }
   return out;
 }
+/* What the score writes at this bar: the speed, the note value it is counted in, and the metronome's beats. */
+function written(score, m) { const M = score.measures[m], t = score.tempoAt(M.start), unit = t.unit || M.beatQ; return {bpm:t.bpm / unit, unit, beats:Math.max(1, Math.round(M.beats * 4 / M.beatType / M.beatQ)), beatQ:M.beatQ, beat:60 / t.bpm * M.beatQ, sig:M.beats + '/' + M.beatType}; }
 function countIn(score, from, speed) {
   const M = score.measures[from], beats = Math.max(2, Math.round(M.beats * 4 / M.beatType / M.beatQ)), d = 60 / score.tempoAt(M.start).bpm * M.beatQ / speed;
   const n = beats <= 2 ? beats * 2 : beats; return {n, beat:d, len:n * d, per:beats};
 }
 function autoPassages(score, size) { const out = [], N = score.measures.length; for (let i = 0; i < N; i += size) out.push([i, Math.min(N - 1, i + size - 1)]); if (out.length > 1 && out[out.length-1][1] - out[out.length-1][0] + 1 < size / 2) { const l = out.pop(); out[out.length-1][1] = l[1]; } return out; }
-return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, autoPassages, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
+return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
