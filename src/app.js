@@ -19,13 +19,14 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const defaults = {tempoClick:true, learnClick:false, hints:'always', strict:'normal', layout:'auto', size:1, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
+const VERSION = 10; // shown on the page, so it can be read back
+const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 const saveSet = () => { try { localStorage.setItem('barbybar-settings', JSON.stringify(set)); } catch (e) {} };
 
 /* ================= sound ================= */
 const Sound = {
-  ctx:null, buf:{}, live:new Set(), stale:false, seen:null,
+  ctx:null, buf:{}, live:new Set(), stale:false, seen:null, err:'', made:0, past:[],
   /* Phones pause or drop a page's sound when a call, another app or a locked screen gets in the way, and the
      old connection can stay silent while claiming to run. Call this from a tap: it wakes the sound, or starts it afresh. */
   start() {
@@ -37,13 +38,20 @@ const Sound = {
     if (!this.ctx) {
       const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return null;
       try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} // plays even with the ringer off
-      this.ctx = new AC({latencyHint:'interactive'}); this.stale = false; this.seen = null; this.ctx.onstatechange = () => soundChanged(); this.out = this.ctx.createGain(); this.out.gain.value = 1.9;
+      this.ctx = new AC({latencyHint:'interactive'}); this.stale = false; this.seen = null; this.ctx.onstatechange = () => { this.saw(); soundChanged(); }; this.made++; this.past = []; this.saw(); this.out = this.ctx.createGain(); this.out.gain.value = 1.9;
       const c = this.ctx.createDynamicsCompressor(); c.threshold.value = -14; c.knee.value = 10; c.ratio.value = 9; c.attack.value = .002; c.release.value = .15; this.out.connect(c);
-      const l = this.lim = this.ctx.createDynamicsCompressor(), m = this.ctx.createGain(); l.threshold.value = -5; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .001; l.release.value = .06; m.gain.value = .74; c.connect(l); l.connect(m); m.connect(this.ctx.destination); // keeps a click on top of a big chord from crackling
+      const l = this.lim = this.ctx.createDynamicsCompressor(), m = this.ctx.createGain(); l.threshold.value = -5; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .001; l.release.value = .06; m.gain.value = .74; c.connect(l); l.connect(m); m.connect(this.ctx.destination); this.end = m; if (set.plain) this.simple(); // keeps a click on top of a big chord from crackling
     }
-    if (this.ctx.state !== 'running') try { this.ctx.resume().catch(() => {}); } catch (e) {}
+    if (this.ctx.state !== 'running') try { this.ctx.resume().catch(e => this.oops(e)); } catch (e) { this.oops(e); }
     return this.ctx;
   },
+  saw() { this.past.push(this.ctx.state); if (this.past.length > 6) this.past.shift(); },
+  oops(e) { this.err = String(e && (e.name || '') + ' ' + (e.message || e)).trim().slice(0, 140); },
+  /* A bare way out with no effects, for a phone where the usual one stays silent. */
+  simple() { const c = this.ctx, a = c.createGain(), b = c.createGain(), e = c.createGain(); a.gain.value = .9; b.gain.value = .8; e.gain.value = .8; a.connect(e); b.connect(e); e.connect(c.destination); this.out = a; this.lim = b; this.end = e; },
+  /* How loud the metronome is, and how far the app's own piano steps back for it. Plain numbers put on each sound as it is made. */
+  vol() { const x = +set.clickVol; return Number.isFinite(x) ? E.clamp(x, 0, 100) / 100 : .7; },
+  back() { const v = this.vol(); return v > .5 && (Metro.src || (S && clickOn())) ? 1 - .6 * (v - .5) / .5 : 1; },
   /* True once the clock is really moving. */
   async alive() { for (let i = 0; i < 24; i++) { const c = this.ctx, t = c.currentTime; await wait(25); if (c.state === 'running' && c.currentTime > t) return true; if (i === 8 && c.state !== 'running') try { c.resume().catch(() => {}); } catch (e) {} } return false; },
   /* A struck-string tone, made on the device: stretched partials, bass rings longer. */
@@ -65,12 +73,12 @@ const Sound = {
   note(midi, vel, t, off) {
     const c = this.ctx; if (!c) return; const root = 21 + 3 * Math.round((midi - 21) / 3), s = c.createBufferSource(); s.buffer = this.tone(root); s.playbackRate.value = 2 ** ((midi - root) / 12);
     const g = c.createGain(), lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = E.clamp(500 + vel * vel * .75 + midi * 14, 700, 13000); lp.Q.value = .3;
-    const v = .08 + .55 * (vel / 127) ** 1.7; g.gain.setValueAtTime(v, t); s.connect(lp); lp.connect(g); g.connect(this.out); s.start(t);
+    const v = (.08 + .55 * (vel / 127) ** 1.7) * this.back(); g.gain.setValueAtTime(v, t); s.connect(lp); lp.connect(g); g.connect(this.out); s.start(t);
     const h = {s, g, end:x => { g.gain.cancelScheduledValues(x); g.gain.setValueAtTime(v, x); g.gain.setTargetAtTime(0, x, .07); try { s.stop(x + .5); } catch (e) {} }};
     if (off !== undefined) h.end(Math.max(off, t + .03)); this.live.add(h); s.onended = () => this.live.delete(h); return h;
   },
-  /* The metronome: the first beat of the bar rings an octave and a fifth above the others. */
-  tick(t, down) { const c = this.ctx, o = c.createOscillator(), g = c.createGain(), v = down ? .8 : .7, d = down ? .16 : .07; o.type = 'triangle'; o.frequency.value = down ? 2100 : 700; g.gain.setValueAtTime(v, t); g.gain.setValueAtTime(v, t + .012); g.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(g); g.connect(this.lim); o.start(t); o.stop(t + d + .01); const h = {s:o, g}; this.live.add(h); o.onended = () => this.live.delete(h); return h; },
+  /* The metronome: the first beat of the bar rings more than an octave above the others. */
+  tick(t, down) { const c = this.ctx, o = c.createOscillator(), g = c.createGain(), v = Math.max(.002, (down ? .8 : .7) * 2.4 * this.vol() ** 1.6), d = down ? .16 : .09; o.type = 'triangle'; o.frequency.value = down ? 2200 : 1000; g.gain.setValueAtTime(v, t); g.gain.setValueAtTime(v, t + .012); g.gain.exponentialRampToValueAtTime(.001, t + d); o.connect(g); g.connect(this.lim); o.start(t); o.stop(t + d + .01); const h = {s:o, g}; this.live.add(h); o.onended = () => this.live.delete(h); return h; },
   hush() { const c = this.ctx; if (!c) return; for (const h of this.live) { try { h.g.gain.cancelScheduledValues(0); h.g.gain.setTargetAtTime(0, c.currentTime, .03); h.s.stop(c.currentTime + .15); } catch (e) {} } this.live.clear(); },
   lag() { return this.ctx ? (this.ctx.outputLatency || this.ctx.baseLatency || 0) * 1000 : 0; }
 };
@@ -106,6 +114,8 @@ const Midi = {
   out() { if (set.soundOut !== 'piano' || this.state !== 'on') return null; const key = n => (n || '').toLowerCase().replace(/\b(in|out|input|output|port|midi|usb|\d+)\b/g, '').replace(/[^a-z0-9]/g, ''); const k = this.inputs().filter(i => this.heard.has(i.id)).map(i => key(i.name)); return this.outputs().find(o => k.includes(key(o.name))) || null; },
   hush() { for (const o of this.outputs()) { try { if (o.clear) o.clear(); } catch (e) {} if (this.sent) for (const m of this.sent) try { o.send([0x80, m, 0]); } catch (e) {} try { o.send([0xB0, 64, 0]); o.send([0xB0, 123, 0]); } catch (e) {} } this.sent = null; }
 };
+
+addEventListener('error', e => Sound.oops(e.error || e.message)); addEventListener('unhandledrejection', e => Sound.oops(e.reason));
 
 /* ================= practice state ================= */
 let S = null;       // open score: {rec, score, prog, passages, pi, from, to, stage, hand, tempo, loop, osmd}
@@ -511,14 +521,30 @@ function settingsPanel() {
    <details><summary>Credits and licenses</summary><p class="quiet" style="margin:8px 0">Notation is drawn by OpenSheetMusicDisplay 3.0.0, which includes VexFlow (MIT) and JSZip (MIT).</p><pre id="lic"></pre></details>`);
   $('#lic').textContent = window.__LICENSE || '';
 }
-let sndNote = '';
-async function testSound() { Sound.start(); const ok = await Sound.alive(); if (ok) { const t = Sound.ctx.currentTime + .05; [60, 64, 67, 72].forEach((m, i) => Sound.note(m, 88, t + i * .22, t + 1.9)); } else Sound.stale = true;
-  sndNote = ok ? 'Four notes are playing. If you hear nothing, turn the volume up, turn silent mode off, and check that sound isn\'t going to headphones or a speaker.' : 'The sound didn\'t start. Close other apps that use sound, then tap it again.'; const e = $('#snd'); if (e) e.textContent = sndNote; }
+let sndNote = '', sndReport = '', testing = null;
+/* Three sounds by three routes, so what is heard shows where it goes quiet: the phone's own player, a bare beep, and the full piano sound. */
+const beepWav = (() => { const sr = 8000, n = 3600, b = new Uint8Array(44 + n), w = (o, t) => [...t].forEach((c, i) => { b[o + i] = c.charCodeAt(0); }), d = new DataView(b.buffer); w(0, 'RIFF'); d.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); d.setUint32(16, 16, true); d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, sr, true); d.setUint32(28, sr, true); d.setUint16(32, 1, true); d.setUint16(34, 8, true); w(36, 'data'); d.setUint32(40, n, true); for (let i = 0; i < n; i++) b[44 + i] = 128 + 90 * Math.sin(2 * Math.PI * 440 * i / sr) * Math.min(1, i / 80, (n - i) / 400); let t = ''; for (const x of b) t += String.fromCharCode(x); return 'data:audio/wav;base64,' + btoa(t); })();
+function sndShow(t) { sndNote = t; const e = $('#snd'); if (e) e.textContent = t; const r = $('#sndrep'); if (r) { r.textContent = sndReport; r.hidden = !sndReport; $('#sndcopy').hidden = !sndReport; } }
+async function testSound(fresh) {
+  if (run) { halt(); const k = panelKind; if (S) ready(); panelKind = k; } Metro.stop(); const id = testing = {}, mine = () => testing === id && !$('#panel').hidden; sndReport = '';
+  let el = 'started'; try { const a = new Audio(beepWav); a.play().then(() => { el = 'played'; }, e => { el = 'refused: ' + (e.name || e); }); } catch (e) { el = 'failed: ' + (e.name || e); }
+  if (fresh) { Sound.stale = true; set.plain = false; saveSet(); } Sound.err = fresh ? '' : Sound.err; const c = Sound.start(); if (!c) { sndShow('This browser has no sound for pages.'); return; }
+  sndShow('1 of 3: one low beep'); const up = await Sound.alive(); await wait(750); if (!mine()) return;
+  const listen = async (node, ms) => { const an = c.createAnalyser(), buf = new Float32Array(an.fftSize); node.connect(an); let p = 0; const t0 = now(); while (now() - t0 < ms) { an.getFloatTimeDomainData(buf); for (const v of buf) { if (v !== v) { p = NaN; break; } p = Math.max(p, Math.abs(v)); } if (p !== p) break; await wait(25); } try { node.disconnect(an); } catch (e) {} return p; };
+  sndShow('2 of 3: one high beep'); let p2 = 0, p3 = 0; try { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + .05; o.frequency.value = 880; g.gain.value = .4; o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + .4); p2 = await listen(g, 900); } catch (e) { Sound.oops(e); } if (!mine()) return;
+  const four = async () => { const t = c.currentTime + .05; [60, 64, 67, 72].forEach((m, i) => Sound.note(m, 88, t + i * .22, t + 1.7)); return listen(Sound.end, 1900); };
+  sndShow('3 of 3: four piano notes'); try { p3 = await four(); if (up && p2 > .05 && !(p3 > .01)) { set.plain = true; saveSet(); Sound.simple(); p3 = await four(); } } catch (e) { Sound.oops(e); } if (!mine()) return;
+  const t1 = c.currentTime; await wait(120); const lv = x => x !== x ? 'broken' : x.toFixed(2), as = navigator.audioSession;
+  sndReport = [`Version ${VERSION}`, `Sound: ${c.state}, clock ${c.currentTime > t1 ? 'moving' : 'stopped'}`, `States: ${Sound.past.join(' > ')}`, `Rate: ${c.sampleRate} Hz, started ${Sound.made}x`, `Levels: beep ${lv(p2)}, notes ${lv(p3)}`, `Gains: ${[Sound.out, Sound.lim, Sound.end].map(n => n.gain ? +n.gain.value.toFixed(2) : 'limiter').join(', ')}, click ${set.clickVol}`, `Path: ${set.plain ? 'simple' : 'normal'}, examples: ${Midi.out() ? 'piano' : 'this device'}`, `Phone player: ${el}`, `Session: ${as ? [as.type, as.state].filter(Boolean).join(', ') : 'not offered'}`, `Last error: ${Sound.err || 'none'}`].join('\n');
+  sndShow('Which did you hear: 1 the low beep, 2 the high beep, 3 the four notes? If any was missing, send me the numbers you heard and this report.'); { const r = $('#sndrep'); if (r) r.scrollIntoView({block:'end'}); }
+}
+function restartSound() { return testSound(true); }
+async function copyReport() { try { await navigator.clipboard.writeText(sndReport); toast('Copied.'); } catch (e) { const r = document.createRange(); r.selectNodeContents($('#sndrep')); const g = getSelection(); g.removeAllRanges(); g.addRange(r); toast('Press and hold the report to copy it.'); } }
 function midiPanel(update) {
   const ins = Midi.inputs(), h = `<h3>${Midi.state === 'on' ? 'Piano connected' : Midi.state === 'listed' ? 'No piano heard yet' : 'No piano connected'}</h3><p>${Midi.state === 'on' ? esc(Midi.name || 'MIDI keyboard') + ' is ready. Press a few keys to check.' : midiHelp()}</p><div class="log" style="margin-top:12px">${Midi.log.length ? Midi.log.map(l => `${spell(l.m).padEnd(4)} loudness ${String(l.v).padStart(3)}`).join('\n') : 'Nothing heard yet.'}</div>
    ${ins.length > 1 ? `<div class="row" style="margin-top:12px"><div>Listen to</div><select id="inp"><option value="all">Everything</option>${ins.map(i => `<option value="${esc(i.id)}" ${set.input === i.id ? 'selected' : ''}>${esc(i.name || 'Input')}</option>`).join('')}</select></div>` : ''}
    ${ins.length ? `<p class="quiet" style="margin-top:10px">${ins.length > 1 ? 'Ports' : 'Port'} this browser lists: ${ins.map(i => esc(i.name || 'unnamed')).join(', ')}. Some are built in and aren't a piano.</p>` : ''}
-   <div class="acts"><button class="btn" data-act="testsound">Test the sound</button>${Midi.state === 'on' || Midi.state === 'unsupported' ? '' : '<button class="btn" data-act="rescan">Look again</button>'}</div><p class="quiet" id="snd" style="margin-top:10px">${sndNote}</p>`;
+   <div class="acts"><button class="btn" data-act="testsound">Test the sound</button>${Midi.state === 'on' || Midi.state === 'unsupported' ? '' : '<button class="btn" data-act="rescan">Look again</button>'}<button class="btn" data-act="restartsound">Restart the sound</button></div><p id="snd" style="margin-top:12px">${esc(sndNote)}</p><div class="log" id="sndrep" style="margin-top:10px;user-select:text;-webkit-user-select:text" ${sndReport ? '' : 'hidden'}>${esc(sndReport)}</div><div class="acts"><button class="btn" id="sndcopy" data-act="copyreport" ${sndReport ? '' : 'hidden'}>Copy the report</button></div><p class="quiet" style="margin-top:12px">Version ${VERSION}</p>`;
   if (update && panelKind === 'midi') { if (document.activeElement && document.activeElement.id === 'inp') return; $('#panel-body').innerHTML = h; } else panel('midi', h);
 }
 let calib = null;
@@ -542,6 +568,7 @@ function tempoPanel() {
    <p id="tv" style="text-align:center"></p><input type="range" id="trange" min="${bpmMin()}" max="${bpmMax()}" step="1" aria-label="Speed">
    <div class="acts">${[50, 70, 85, 100].map(x => `<button class="btn" data-tempo="${x}">${x === 100 ? 'Written' : x + '%'}</button>`).join('')}</div>
    <div class="row" style="margin-top:16px"><div>Metronome<small id="mt"></small></div><button class="toggle" id="p-click" data-act="click"></button></div>
+   <div class="row vol"><label for="cvol">Metronome volume</label><input type="range" id="cvol" min="0" max="100" step="5" value="${Math.round(Sound.vol() * 100)}"></div>
    <div class="acts"><button class="btn" id="p-try" data-act="metro"></button></div>`); tempoSync();
 }
 function tempoSync(typing) {
@@ -557,7 +584,7 @@ for (const x of ['pointerup', 'pointercancel', 'blur']) addEventListener(x, letG
 
 /* ================= taps ================= */
 const acts = {
-  library:showLibrary, midi:() => { sndNote = ''; Midi.connect(); midiPanel(); }, testsound:testSound, rescan:() => { Midi.acc = null; Midi.connect().then(() => midiPanel(true)); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
+  library:showLibrary, midi:() => { sndNote = ''; sndReport = ''; Midi.connect(); midiPanel(); }, testsound:() => testSound(), restartsound:restartSound, copyreport:copyReport, rescan:() => { Midi.acc = null; Midi.connect().then(() => midiPanel(true)); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
   prev:() => goPassage(S.pi - 1), next:() => goPassage(S.custom ? S.pi : S.pi + 1), slower:() => setBpm(bpm() - 1), faster:() => setBpm(bpm() + 1), tempo:tempoPanel, loop:() => { S.loop = !S.loop; refresh(); }, click:toggleClick, metro:() => { if (Metro.src === 'try') Metro.stop(); else { if (run) { halt(); const k = panelKind; ready(); panelKind = k; } Metro.start('try', () => S.from); } tempoSync(); },
   go:() => { if (run) { run.kind === 'perform' ? finishPerform(true) : (halt(), ready()); return; } if (S.next === 'stage') { setStage(nextStage()); return; } if (S.next === 'passage') { goPassage(S.pi + 1); return; } S.stage === 'listen' ? startListen() : S.stage === 'T' ? startPerform() : startLearn(); },
   again:() => { closePanel(); startPerform(); }, up:() => { setTempo(Math.min(100, S.tempo + 10)); closePanel(); startPerform(); }, editpass:editPassages, savepass:savePassages, 'cal-time':calTime, 'cal-touch':calTouch, backup, demo:async () => openScore(await addXml(demoXml(), 'Example'))
@@ -572,8 +599,8 @@ document.addEventListener('click', async e => {
     else if (d.set) { let v = d.v === 'true' ? true : d.v === 'false' ? false : d.v; if (d.set === 'hand') { S.hand = v; if (S.stage !== 'listen') S.stage = 'T'; } else { set[d.set] = v; saveSet(); } b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (d.set === 'layout' || d.set === 'size') await draw(); halt(); const k = panelKind; ready(); panelKind = k; }
   } catch (err) { console.error(err); toast(err.message || 'Something went wrong. Try again.'); }
 });
-document.addEventListener('input', e => { if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });
-document.addEventListener('change', e => { if (e.target.id === 'bpm') { if (+e.target.value > 0) setBpm(+e.target.value); else tempoSync(); } });
+document.addEventListener('input', e => { if (e.target.id === 'cvol') { set.clickVol = +e.target.value; saveSet(); } if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });
+document.addEventListener('change', e => { if (e.target.id === 'cvol' && !Metro.src && !run) { Sound.start(); Sound.alive().then(ok => { if (ok) Sound.tick(Sound.ctx.currentTime + .06, true); }); } if (e.target.id === 'bpm') { if (+e.target.value > 0) setBpm(+e.target.value); else tempoSync(); } });
 document.addEventListener('keydown', e => { if (e.target.id === 'bpm' && e.key === 'Enter') { e.target.blur(); return; } if (e.key === 'Escape') closePanel(); else if (e.key === ' ' && S && $('#panel').hidden && !/BUTTON|INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); acts.go(); } });
 async function take(files) { let last = null, ok = 0; for (const f of files) { try { const id = await addFile(f); ok++; if (id) last = id; } catch (e) { console.error(e); toast(e.message, 6000); } } if (last && ok === 1) await openScore(last); else if (ok) showLibrary(); }
 $('#file').addEventListener('change', async e => { const f = [...e.target.files]; e.target.value = ''; await take(f); });
@@ -591,5 +618,6 @@ function demoXml() {
   return `<?xml version="1.0"?><score-partwise version="3.1"><work><work-title>Example: a short walk</work-title></work><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${R.map((r, i) => `<measure number="${i + 1}">${i ? '' : '<attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><direction placement="above"><direction-type><words>Easy</words></direction-type><staff>1</staff><sound tempo="96"/></direction>'}${dyn[i] ? `<direction placement="below"><direction-type><dynamics><${dyn[i]}/></dynamics></direction-type><staff>1</staff></direction>` : ''}${r.split(' ').map(x => n(x, 1, 1)).join('')}<backup><duration>8</duration></backup>${L[i].split(' ').map(x => n(x, 5, 2)).join('')}</measure>`).join('')}</part></score-partwise>`;
 }
 window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store};
+$('#version').textContent = 'Version ' + VERSION;
 (async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); })();
 })();

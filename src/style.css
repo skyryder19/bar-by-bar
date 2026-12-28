@@ -82,6 +82,7 @@ h1{font:600 32px/1.1 var(--score);letter-spacing:-.01em}
 .bpm{display:flex;align-items:center;justify-content:center;gap:12px;margin:4px 0 6px}.bpm .btn{width:56px;font-size:24px;padding:0;flex:none}.bpm label{display:flex;align-items:baseline;gap:5px;color:var(--soft)}
 .bpm input{width:104px;font:600 40px/1.2 var(--sans);text-align:center;color:var(--ink);background:var(--bg);border:2px solid var(--line);border-radius:12px;font-variant-numeric:tabular-nums;-moz-appearance:textfield;appearance:textfield}.bpm input::-webkit-inner-spin-button{display:none}
 [data-act=slower],[data-act=faster]{touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#panel .vol input{flex:1;max-width:58%;margin:0}
 #go{flex:1;padding:0 8px;min-width:88px}
 #keys-wrap{flex:none;height:clamp(76px,15vh,132px);background:var(--felt);overflow-x:auto;overflow-y:hidden;touch-action:pan-x;border-top:3px solid #7C1F27}
 #keys{position:relative;height:100%;touch-action:none;user-select:none;-webkit-user-select:none;margin:0 auto}
