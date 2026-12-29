@@ -547,7 +547,26 @@ function smartPassages(score) {
     const v = best[a] + c - (a ? B[a] : 0) + 1.6; if (v < best[e] - 1e-9) { best[e] = v; from[e] = a; } }
   const out = []; for (let e = N; e > 0; e = from[e]) out.unshift([from[e], e - 1]); return out;
 }
+/* How hard each bar is to play at the written speed, from what a hand has to do: how fast the notes come, how far it jumps,
+   how wide and thick its chords are, whether it holds one line while playing another, and how the two hands fit together. */
+const levelOf = v => v < 2.3 ? 1 : v < 5.7 ? 2 : 3;
+const rangeLevel = (d, a, b) => { const v = d.slice(a, b + 1).map(x => x.v).sort((x, y) => y - x); return levelOf(mean(v.slice(0, Math.ceil(v.length / 2)))); }; // a passage is as hard as its harder half
+function difficulty(score) {
+  return score.measures.map(M => {
+    const all = score.notes.filter(n => n.m === M.i), sec = Math.max(.2, score.secAt(M.start + M.len) - score.secAt(M.start)); if (!all.length) return {v:0, level:0};
+    const hand = h => {
+      const ns = all.filter(n => n.hand === h || n.hand === 'B'), on = new Map(); for (const n of ns) if (!n.grace) { const k = Math.round(n.q * 48); if (!on.has(k)) on.set(k, []); on.get(k).push(n); } const st = [...on.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => ({q:k / 48, t:score.secAt(k / 48), v, lo:Math.min(...v.map(n => n.midi)), hi:Math.max(...v.map(n => n.midi))})); if (!st.length) return {v:0, st};
+      let peak = 0; for (let i = 0; i < st.length; i++) { let k = i; while (k + 1 < st.length && st[k+1].t - st[i].t < 1) k++; if (k > i) peak = Math.max(peak, Math.min(st.length / sec * 1.6, (k - i) / Math.max(.45, st[k].t - st[i].t))); } const rate = (peak + st.length / sec) / 2;
+      let jump = 0, black = 0; for (let i = 1; i < st.length; i++) { const d = Math.max(0, Math.max(Math.abs(st[i].hi - st[i-1].hi), Math.abs(st[i].lo - st[i-1].lo)) - 7), dt = Math.max(.08, st[i].t - st[i-1].t); jump += Math.min(2.5, d / 12 / Math.sqrt(dt)); } jump /= Math.max(3, st.length);
+      const wide = mean(st.map(s => Math.max(0, s.hi - s.lo - 9) / 4 + Math.max(0, s.v.length - 2) * .5)), held = st.filter(s => ns.some(n => !n.grace && n.q < s.q - .02 && n.end > s.q + .02)).length / st.length;
+      return {st, v:.62 * Math.pow(rate, .95) + 2 * jump + 1.1 * wide + .7 * held * Math.min(1, rate / 3) + (ns.some(n => n.trill) ? 1.2 : 0) + Math.min(1, ns.filter(n => n.grace).length * .25) + (ns.some(n => n.free) ? 1.5 : 0)};
+    };
+    const R = hand('R'), L = hand('L'), key = q => Math.round(q * 48), r = new Set(R.st.map(s => key(s.q))), l = new Set(L.st.map(s => key(s.q))), a = Math.max(R.v, L.v), b = Math.min(R.v, L.v); let cross = 0;
+    if (r.size && l.size) { const alone = [...r].filter(k => !l.has(k)).length, other = [...l].filter(k => !r.has(k)).length; cross = Math.min(alone / r.size, other / l.size); } // each hand moving while the other waits, as in two against three
+    const acc = all.filter(n => n.alter !== 0).length / all.length, v = a + .55 * b + 1.4 * cross + .5 * acc; return {v, level:levelOf(v)};
+  });
+}
 function autoPassages(score, size) { const out = [], N = score.measures.length; for (let i = 0; i < N; i += size) out.push([i, Math.min(N - 1, i + size - 1)]); if (out.length > 1 && out[out.length-1][1] - out[out.length-1][0] + 1 < size / 2) { const l = out.pop(); out[out.length-1][1] = l[1]; } return out; }
-return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, smartPassages, phraseScores, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
+return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, smartPassages, phraseScores, difficulty, rangeLevel, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

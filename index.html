@@ -167,6 +167,10 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 #panel.result .foot .btn{flex:1 1 auto;white-space:nowrap;padding-left:14px;padding-right:14px}
 #panel.result h3+.scores{margin-top:20px}
+.steps{display:inline-flex;align-items:flex-end;gap:2px;height:9px}.steps i{width:4px;border-radius:1px;background:currentColor;opacity:.28}.steps i:nth-child(1){height:4px}.steps i:nth-child(2){height:6.5px}.steps i:nth-child(3){height:9px}.steps[data-l="1"] i:nth-child(1),.steps[data-l="2"] i:nth-child(-n+2),.steps[data-l="3"] i{opacity:1}
+.map button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;line-height:1.1}
+.legend.lvs{margin-top:-4px}.legend .steps{margin-right:6px;color:var(--ink)}.legend .steps i{width:4px;margin:0;border-radius:1px;background:currentColor;vertical-align:0}
+.plist button.p .pn{flex:1}.plist .pl{flex:0 0 88px;display:flex;align-items:center;gap:7px;font-size:14px;font-weight:400;color:var(--soft)}.plist .pl .steps{color:var(--ink)}
 </style>
 </head>
 <body>
@@ -833,8 +837,27 @@ function smartPassages(score) {
     const v = best[a] + c - (a ? B[a] : 0) + 1.6; if (v < best[e] - 1e-9) { best[e] = v; from[e] = a; } }
   const out = []; for (let e = N; e > 0; e = from[e]) out.unshift([from[e], e - 1]); return out;
 }
+/* How hard each bar is to play at the written speed, from what a hand has to do: how fast the notes come, how far it jumps,
+   how wide and thick its chords are, whether it holds one line while playing another, and how the two hands fit together. */
+const levelOf = v => v < 2.3 ? 1 : v < 5.7 ? 2 : 3;
+const rangeLevel = (d, a, b) => { const v = d.slice(a, b + 1).map(x => x.v).sort((x, y) => y - x); return levelOf(mean(v.slice(0, Math.ceil(v.length / 2)))); }; // a passage is as hard as its harder half
+function difficulty(score) {
+  return score.measures.map(M => {
+    const all = score.notes.filter(n => n.m === M.i), sec = Math.max(.2, score.secAt(M.start + M.len) - score.secAt(M.start)); if (!all.length) return {v:0, level:0};
+    const hand = h => {
+      const ns = all.filter(n => n.hand === h || n.hand === 'B'), on = new Map(); for (const n of ns) if (!n.grace) { const k = Math.round(n.q * 48); if (!on.has(k)) on.set(k, []); on.get(k).push(n); } const st = [...on.entries()].sort((a, b) => a[0] - b[0]).map(([k, v]) => ({q:k / 48, t:score.secAt(k / 48), v, lo:Math.min(...v.map(n => n.midi)), hi:Math.max(...v.map(n => n.midi))})); if (!st.length) return {v:0, st};
+      let peak = 0; for (let i = 0; i < st.length; i++) { let k = i; while (k + 1 < st.length && st[k+1].t - st[i].t < 1) k++; if (k > i) peak = Math.max(peak, Math.min(st.length / sec * 1.6, (k - i) / Math.max(.45, st[k].t - st[i].t))); } const rate = (peak + st.length / sec) / 2;
+      let jump = 0, black = 0; for (let i = 1; i < st.length; i++) { const d = Math.max(0, Math.max(Math.abs(st[i].hi - st[i-1].hi), Math.abs(st[i].lo - st[i-1].lo)) - 7), dt = Math.max(.08, st[i].t - st[i-1].t); jump += Math.min(2.5, d / 12 / Math.sqrt(dt)); } jump /= Math.max(3, st.length);
+      const wide = mean(st.map(s => Math.max(0, s.hi - s.lo - 9) / 4 + Math.max(0, s.v.length - 2) * .5)), held = st.filter(s => ns.some(n => !n.grace && n.q < s.q - .02 && n.end > s.q + .02)).length / st.length;
+      return {st, v:.62 * Math.pow(rate, .95) + 2 * jump + 1.1 * wide + .7 * held * Math.min(1, rate / 3) + (ns.some(n => n.trill) ? 1.2 : 0) + Math.min(1, ns.filter(n => n.grace).length * .25) + (ns.some(n => n.free) ? 1.5 : 0)};
+    };
+    const R = hand('R'), L = hand('L'), key = q => Math.round(q * 48), r = new Set(R.st.map(s => key(s.q))), l = new Set(L.st.map(s => key(s.q))), a = Math.max(R.v, L.v), b = Math.min(R.v, L.v); let cross = 0;
+    if (r.size && l.size) { const alone = [...r].filter(k => !l.has(k)).length, other = [...l].filter(k => !r.has(k)).length; cross = Math.min(alone / r.size, other / l.size); } // each hand moving while the other waits, as in two against three
+    const acc = all.filter(n => n.alter !== 0).length / all.length, v = a + .55 * b + 1.4 * cross + .5 * acc; return {v, level:levelOf(v)};
+  });
+}
 function autoPassages(score, size) { const out = [], N = score.measures.length; for (let i = 0; i < N; i += size) out.push([i, Math.min(N - 1, i + size - 1)]); if (out.length > 1 && out[out.length-1][1] - out[out.length-1][0] + 1 < size / 2) { const l = out.pop(); out[out.length-1][1] = l[1]; } return out; }
-return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, smartPassages, phraseScores, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
+return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, smartPassages, phraseScores, difficulty, rangeLevel, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
 
@@ -860,7 +883,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 15; // shown on the page, so it can be read back
+const VERSION = 16; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -1409,13 +1432,15 @@ function resultPanel() {
 let panelKind = null, lastFocus = null;
 function panel(kind, html, clear) { panelKind = kind; $('#panel-body').innerHTML = html; const p = $('#panel'); p.classList.toggle('result', kind === 'result'); if (p.hidden) lastFocus = document.activeElement; p.hidden = false; const s = $('#scrim'); s.hidden = kind === 'result' && !wide() ? false : false; s.classList.toggle('clear', !!clear); s.style.background = clear ? 'none' : ''; $('#panel-body').scrollTop = 0; $('#panel .close').focus({preventScroll:true}); }
 function closePanel() { if ($('#panel').hidden) return; $('#panel').hidden = true; $('#scrim').hidden = true; if (Metro.src === 'try') Metro.stop(); if (panelKind === 'cal') Midi.listeners.clear(); panelKind = null; if (calib) { calib.stop(); calib = null; } if (lastFocus && lastFocus.isConnected) lastFocus.focus({preventScroll:true}); }
+const LEVEL = ['', 'easy', 'medium', 'hard'], steps = l => `<span class="steps" data-l="${l}" aria-hidden="true"><i></i><i></i><i></i></span>`, cap = s => s[0].toUpperCase() + s.slice(1);
 function mapPanel() {
-  const n = S.score.measures.length;
-  panel('map', `<h3>Choose bars</h3><div class="map">${S.score.measures.map((m, i) => `<button class="m${lv(i)} ${i >= S.from && i <= S.to ? 'in' : ''}" data-bar="${i}" aria-label="Bar ${esc(m.label)}">${esc(m.label)}</button>`).join('')}</div>
+  const n = S.score.measures.length, D = S.diff = S.diff || E.difficulty(S.score);
+  panel('map', `<h3>Choose bars</h3><div class="map">${S.score.measures.map((m, i) => `<button class="m${lv(i)} ${i >= S.from && i <= S.to ? 'in' : ''}" data-bar="${i}" aria-label="${esc(['Bar ' + m.label, LEVEL[D[i].level], ['', 'one hand done', 'both hands done', 'clean at a slower speed', 'learned'][lv(i)]].filter(Boolean).join(', '))}">${esc(m.label)}${D[i].level ? steps(D[i].level) : ''}</button>`).join('')}</div>
    <div class="legend"><span><i></i>New</span><span><i class="m1"></i>One hand</span><span><i class="m2"></i>Both hands</span><span><i class="m3"></i>Clean, slower</span><span><i class="m4"></i>Learned</span></div>
+   <div class="legend lvs">${[1, 2, 3].map(l => `<span>${steps(l)}${cap(LEVEL[l])}</span>`).join('')}</div>
    <p class="quiet" id="pick">Tap a first bar, then a last bar, to practice your own range.</p>
    <div class="acts"><button class="btn" data-range="0-${n - 1}">Whole piece</button><button class="btn" data-act="editpass">Change passages</button></div>
-   <h4>Passages</h4><div class="plist">${S.passages.map((p, i) => { const d = passDone(p[0], p[1]); return `<button class="p ${!S.custom && i === S.pi ? 'here' : ''}" data-pass="${i}"><span>${rangeName(p[0], p[1])}</span><span class="dots" aria-label="${STAGES.filter(s => d[s[0]]).length} of 5 steps done">${STAGES.map(s => `<i class="${d[s[0]] ? 'y' : ''}"></i>`).join('')}</span></button>`; }).join('')}</div>`);
+   <h4>Passages</h4><div class="plist">${S.passages.map((p, i) => { const d = passDone(p[0], p[1]); return `<button class="p ${!S.custom && i === S.pi ? 'here' : ''}" data-pass="${i}"><span class="pn">${rangeName(p[0], p[1])}</span><span class="pl">${(l => steps(l) + cap(LEVEL[l]))(E.rangeLevel(D, p[0], p[1]))}</span><span class="dots" aria-label="${STAGES.filter(s => d[s[0]]).length} of 5 steps done">${STAGES.map(s => `<i class="${d[s[0]] ? 'y' : ''}"></i>`).join('')}</span></button>`; }).join('')}</div>`);
 }
 let pickA = null;
 function pickBar(i) { if (pickA === null) { pickA = i; document.querySelectorAll('.map button').forEach((b, k) => b.classList.toggle('in', k === i)); $('#pick').innerHTML = `From bar ${esc(label(i))}. Now tap the last bar, or tap it again for just this one.`; } else { const a = Math.min(pickA, i), b = Math.max(pickA, i); pickA = null; setRange(a, b); } }

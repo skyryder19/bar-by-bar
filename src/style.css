@@ -156,3 +156,7 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 #panel.result .foot .btn{flex:1 1 auto;white-space:nowrap;padding-left:14px;padding-right:14px}
 #panel.result h3+.scores{margin-top:20px}
+.steps{display:inline-flex;align-items:flex-end;gap:2px;height:9px}.steps i{width:4px;border-radius:1px;background:currentColor;opacity:.28}.steps i:nth-child(1){height:4px}.steps i:nth-child(2){height:6.5px}.steps i:nth-child(3){height:9px}.steps[data-l="1"] i:nth-child(1),.steps[data-l="2"] i:nth-child(-n+2),.steps[data-l="3"] i{opacity:1}
+.map button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;line-height:1.1}
+.legend.lvs{margin-top:-4px}.legend .steps{margin-right:6px;color:var(--ink)}.legend .steps i{width:4px;margin:0;border-radius:1px;background:currentColor;vertical-align:0}
+.plist button.p .pn{flex:1}.plist .pl{flex:0 0 88px;display:flex;align-items:center;gap:7px;font-size:14px;font-weight:400;color:var(--soft)}.plist .pl .steps{color:var(--ink)}

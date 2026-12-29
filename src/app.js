@@ -19,7 +19,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 15; // shown on the page, so it can be read back
+const VERSION = 16; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -568,13 +568,15 @@ function resultPanel() {
 let panelKind = null, lastFocus = null;
 function panel(kind, html, clear) { panelKind = kind; $('#panel-body').innerHTML = html; const p = $('#panel'); p.classList.toggle('result', kind === 'result'); if (p.hidden) lastFocus = document.activeElement; p.hidden = false; const s = $('#scrim'); s.hidden = kind === 'result' && !wide() ? false : false; s.classList.toggle('clear', !!clear); s.style.background = clear ? 'none' : ''; $('#panel-body').scrollTop = 0; $('#panel .close').focus({preventScroll:true}); }
 function closePanel() { if ($('#panel').hidden) return; $('#panel').hidden = true; $('#scrim').hidden = true; if (Metro.src === 'try') Metro.stop(); if (panelKind === 'cal') Midi.listeners.clear(); panelKind = null; if (calib) { calib.stop(); calib = null; } if (lastFocus && lastFocus.isConnected) lastFocus.focus({preventScroll:true}); }
+const LEVEL = ['', 'easy', 'medium', 'hard'], steps = l => `<span class="steps" data-l="${l}" aria-hidden="true"><i></i><i></i><i></i></span>`, cap = s => s[0].toUpperCase() + s.slice(1);
 function mapPanel() {
-  const n = S.score.measures.length;
-  panel('map', `<h3>Choose bars</h3><div class="map">${S.score.measures.map((m, i) => `<button class="m${lv(i)} ${i >= S.from && i <= S.to ? 'in' : ''}" data-bar="${i}" aria-label="Bar ${esc(m.label)}">${esc(m.label)}</button>`).join('')}</div>
+  const n = S.score.measures.length, D = S.diff = S.diff || E.difficulty(S.score);
+  panel('map', `<h3>Choose bars</h3><div class="map">${S.score.measures.map((m, i) => `<button class="m${lv(i)} ${i >= S.from && i <= S.to ? 'in' : ''}" data-bar="${i}" aria-label="${esc(['Bar ' + m.label, LEVEL[D[i].level], ['', 'one hand done', 'both hands done', 'clean at a slower speed', 'learned'][lv(i)]].filter(Boolean).join(', '))}">${esc(m.label)}${D[i].level ? steps(D[i].level) : ''}</button>`).join('')}</div>
    <div class="legend"><span><i></i>New</span><span><i class="m1"></i>One hand</span><span><i class="m2"></i>Both hands</span><span><i class="m3"></i>Clean, slower</span><span><i class="m4"></i>Learned</span></div>
+   <div class="legend lvs">${[1, 2, 3].map(l => `<span>${steps(l)}${cap(LEVEL[l])}</span>`).join('')}</div>
    <p class="quiet" id="pick">Tap a first bar, then a last bar, to practice your own range.</p>
    <div class="acts"><button class="btn" data-range="0-${n - 1}">Whole piece</button><button class="btn" data-act="editpass">Change passages</button></div>
-   <h4>Passages</h4><div class="plist">${S.passages.map((p, i) => { const d = passDone(p[0], p[1]); return `<button class="p ${!S.custom && i === S.pi ? 'here' : ''}" data-pass="${i}"><span>${rangeName(p[0], p[1])}</span><span class="dots" aria-label="${STAGES.filter(s => d[s[0]]).length} of 5 steps done">${STAGES.map(s => `<i class="${d[s[0]] ? 'y' : ''}"></i>`).join('')}</span></button>`; }).join('')}</div>`);
+   <h4>Passages</h4><div class="plist">${S.passages.map((p, i) => { const d = passDone(p[0], p[1]); return `<button class="p ${!S.custom && i === S.pi ? 'here' : ''}" data-pass="${i}"><span class="pn">${rangeName(p[0], p[1])}</span><span class="pl">${(l => steps(l) + cap(LEVEL[l]))(E.rangeLevel(D, p[0], p[1]))}</span><span class="dots" aria-label="${STAGES.filter(s => d[s[0]]).length} of 5 steps done">${STAGES.map(s => `<i class="${d[s[0]] ? 'y' : ''}"></i>`).join('')}</span></button>`; }).join('')}</div>`);
 }
 let pickA = null;
 function pickBar(i) { if (pickA === null) { pickA = i; document.querySelectorAll('.map button').forEach((b, k) => b.classList.toggle('in', k === i)); $('#pick').innerHTML = `From bar ${esc(label(i))}. Now tap the last bar, or tap it again for just this one.`; } else { const a = Math.min(pickA, i), b = Math.max(pickA, i); pickA = null; setRange(a, b); } }
