@@ -19,7 +19,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 12; // shown on the page, so it can be read back
+const VERSION = 13; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -298,7 +298,7 @@ let drawKey = '', drawing = Promise.resolve();
 async function draw() { const k = drawing.then(() => drawNow()); drawing = k.catch(e => { console.error(e); }); return k; }
 async function drawNow() {
   if (!S) return; const mode = layoutMode(), sheet = $('#sheet'), paper = $('#paper'), st = $('#stage'), W = st.clientWidth, H = st.clientHeight, want = perRow(), most = largest();
-  const key = [S.rec.id, S.from, S.to, mode, W, mode === 'line' ? H + '|' + set.size : want + '|' + most].join(); if (key === drawKey && sheet.firstChild) return; drawKey = key;
+  const key = [S.rec.id, S.from, S.to, mode, W, mode === 'line' ? H + '|' + set.size : [want, most, set.perRow ? 'picked' : '']].join(); if (key === drawKey && sheet.firstChild) return; drawKey = key;
   sheet.innerHTML = ''; S.map = new Map(); S.chunks = []; const o = S.osmd, host = $('#osmd-host'), S0 = S, plan = [];
   if (mode === 'line') { const zoom = E.clamp(H / 400, .62, 1.05) * +set.size; for (let a = S.from; a <= S.to;) { let b = Math.min(S.to, a + 7); if (S.to - b < 3) b = S.to; plan.push({a, b, z:zoom}); a = b + 1; } }
   else { if (!S.sized) { render(o, host, {el:document.createElement('div'), a:S.from, b:S.from, dry:true}, 'line', W, 1); S.sized = true; } plan.push(...planRows(W, want, most)); }
