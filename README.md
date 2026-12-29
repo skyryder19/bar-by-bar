@@ -3,6 +3,8 @@
 A piano practice page. Open a MusicXML score, connect a MIDI piano, and learn it a few bars at a time:
 listen, right hand, left hand, together, then in time with a grade for notes, timing and dynamics.
 
+A passage counts as learned after two clean runs in a row at the written tempo, both hands, start to finish. Clean means the right notes (one slip in fifty is allowed) with nine in ten of them in time. Slower runs are practice. The number of runs can be changed in settings.
+
 `index.html` is the whole app in one file. Scores and progress stay in the browser that opened it.
 
 - **iPhone and iPad:** open it in a browser app with Web MIDI, such as MIDIWeb Browser. Safari and Chrome there have no Web MIDI.

@@ -107,7 +107,7 @@ h1{font:600 32px/1.1 var(--score);letter-spacing:-.01em}
 /* panel */
 #scrim{position:absolute;inset:0;background:#0006;z-index:20}
 #panel{position:absolute;z-index:21;left:0;right:0;bottom:0;max-height:86%;background:var(--panel);border-radius:18px 18px 0 0;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 -8px 40px #0003}
-#panel.result{max-height:min(60%,460px)}
+#panel.result{max-height:min(76%,640px)}#panel.result #panel-body{padding-bottom:0}.foot{position:sticky;bottom:0;background:var(--panel);margin-top:8px;padding:10px 0 calc(14px + env(safe-area-inset-bottom))}
 #panel .close{position:absolute;right:8px;top:9px;z-index:1;background:var(--panel)}
 #panel-body{overflow-y:auto;padding:18px 18px calc(22px + env(safe-area-inset-bottom))}
 #panel h3{font:600 23px/1.2 var(--score);margin-bottom:12px;padding-right:40px}
@@ -125,6 +125,9 @@ textarea{width:100%;min-height:96px;font-size:16px}
 .scores div{border-top:4px solid var(--line);padding-top:6px;font-size:14px;color:var(--soft);position:relative}
 .scores div::before{content:"";position:absolute;top:-4px;left:0;height:4px;width:calc(var(--v)*1%);background:var(--c)}
 .scores b{display:block;font-size:25px;line-height:1.15;color:var(--ink);font-variant-numeric:tabular-nums}
+.goal{display:flex;align-items:center;gap:9px;margin:-6px 0 12px;font-size:15px;color:var(--soft)}.goal span{display:flex;gap:5px}.goal i{width:14px;height:14px;border-radius:50%;border:2px solid var(--soft)}.goal i.y{background:var(--good);border-color:var(--good)}
+.tgs{overflow-x:auto;overflow-y:hidden}.tg svg{display:block;touch-action:pan-x pan-y}.tg text{font:500 12px/1 var(--sans);fill:var(--soft)}.tg .ok{fill:var(--good);opacity:.16}.tg .tb{fill:var(--warn);opacity:.15}.tg .ax{stroke:var(--soft);stroke-width:1}.tg .bl{stroke:var(--line);stroke-width:1}
+.tg .you{fill:none;stroke:var(--ink);stroke-width:2;stroke-linecap:round;opacity:.55}.tg circle{fill:var(--ink);stroke:var(--panel);stroke-width:1.5}.tg circle.off{fill:var(--warn)}.tg circle.sel{stroke:var(--ink);stroke-width:3}.tg p{margin:4px 0 6px}
 .advice{margin:0;padding:0;list-style:none}.advice li{padding:7px 0;border-top:1px solid var(--line);font-size:15.5px}
 .map{display:grid;grid-template-columns:repeat(auto-fill,minmax(38px,1fr));gap:4px}
 .map button{min-height:44px;border-radius:6px;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;background:var(--m0);color:var(--ink)}
@@ -149,6 +152,7 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
   #scrim.clear{background:none;pointer-events:none}
 }
 @media (max-width:374px){#controls{gap:6px}#go{min-width:70px}#t-click{padding:0 6px}.toggle{padding:0 8px;font-size:13px}.tempo .icon{width:32px}#path button{font-size:12.5px}}
+@media (max-height:640px){#panel.result{max-height:82%}#panel.result h3{font-size:20px;margin-bottom:8px}#panel.result h4{margin:8px 0 2px}#panel.result .goal{margin:-3px 0 8px;font-size:14px}#panel.result .scores{margin:0 0 6px}#panel.result .scores div{padding-top:3px;font-size:13px}#panel.result .scores b{font-size:20px}#panel.result .foot{margin-top:4px;padding:8px 0 10px}#panel.result #panel-body{padding-top:14px}}
 #practice.nokeys #keys-wrap{display:none}
 #practice.real #keys-wrap{height:54px}#practice.real .k span{display:none}
 @media (max-height:920px) and (max-width:1000px){#practice.playing .top,#practice.playing .passage,#practice.playing #path{display:none}#practice.playing #say{min-height:30px;padding:5px 12px}#practice.playing #controls{margin-top:0}}
@@ -708,7 +712,11 @@ function grade(score, sl, played, opts = {}) {
   H.forEach(e => { e.off = e.trend - (e.seg ? (segBase[e.seg] || 0) : 0); e.jit = e.dev - e.trend; });
   const timed = H.filter(e => !e.n.free);
   const f = (x, a, b) => clamp(1 - (Math.abs(x) - a) / (b - a), 0, 1);
-  timed.forEach(e => { const bt = beatAt(e.q); const a = clamp(.05 * bt, .028, .045) * K, b = clamp(.26 * bt, .11, .23) * K; e.ts = .5 * f(e.off, a * 1.6, b * 1.3) + .5 * f(e.jit, a, b); });
+  // Against the click itself: inside the band a note is in time, and the score falls to nothing at two and a half times that.
+  timed.forEach(e => { e.band = clamp(.1 * beatAt(e.q), .035, .06) * K; e.cl = e.dev - (e.seg ? (segBase[e.seg] || 0) : 0); e.ts = f(e.cl, e.band, e.band * 2.5); e.inTime = Math.abs(e.cl) <= e.band; });
+  // Notes struck together make one point on the graph.
+  const onsets = []; timed.forEach(e => { const o = onsets[onsets.length-1]; if (o && Math.abs(o.t - e.t) < .012) o.es.push(e); else onsets.push({t:e.t, q:e.q, m:e.m, band:e.band, es:[e]}); });
+  onsets.forEach(o => { o.late = median(o.es.map(e => e.cl)); o.ok = Math.abs(o.late) <= o.band; });
   const timingScore = timed.length >= 3 ? 100 * mean(timed.map(e => e.ts)) : null;
 
   /* Loudness, bar by bar, only where the score says something about it. */
@@ -733,6 +741,8 @@ function grade(score, sl, played, opts = {}) {
     const hb = hits.filter(e => e.m === b.m); if (hb.length) { b.level = mean(hb.map(e => e.lv)); b.want = mean(hb.map(e => e.n.level)); b.marked = score.marked(M.start + M.len / 2);
       if (b.marked && hb.length >= 2) { const d = b.level - b.want; b.dyn = clamp(1 - (Math.abs(d) - .9 * K) / 2.4, 0, 1); b.dynDir = d > .9 * K + .3 ? 'loud' : d < -.9 * K - .3 ? 'soft' : 'ok'; dynBars.push(b); } }
   }
+  for (const b of barList) { const v = onsets.filter(o => o.m === b.m); if (!v.length) continue; const bad = v.filter(o => !o.ok), md = median(v.map(o => o.late)); // which bars the graph marks
+    if (Math.abs(md) > v[0].band || bad.length > v.length * .34) { const e = bad.filter(o => o.late < 0).length; b.time = e >= bad.length * .75 ? 'early' : e <= bad.length * .25 ? 'late' : 'uneven'; } }
   const hair = []; for (const h of score.segs.hair) { if (h.q < sl.q0 - EPS || h.end > sl.q1 + EPS || h.end - h.q < .9) continue;
     const v = hits.filter(e => e.q >= h.q - EPS && e.q <= h.end + EPS); if (v.length < 4 || v[v.length-1].q - v[0].q < .5) continue;
     const mq = mean(v.map(e => e.q)), ml = mean(v.map(e => e.lv)); let sxy = 0, sxx = 0; v.forEach(e => { sxy += (e.q - mq) * (e.lv - ml); sxx += (e.q - mq) ** 2; });
@@ -745,7 +755,7 @@ function grade(score, sl, played, opts = {}) {
   let wSum = 60, tot = 60 * notesScore; if (timingScore !== null) { wSum += 25; tot += 25 * timingScore; } if (dynScore !== null) { wSum += 15; tot += 15 * dynScore; }
   let total = tot / wSum; if (!P.length) total = 0; total = Math.min(total, notesScore + 12);
   return {total:Math.round(total), notes:Math.round(notesScore), timing:timingScore === null || !P.length ? null : Math.round(timingScore), dynamics:dynScore === null ? null : Math.round(dynScore),
-    need:req.length, hit:hits.length, missed:missed.filter(e => !e.wrong), wrong:missed.filter(e => e.wrong), extra:loose, bars:barList, hair, pace, late, uneven, exp, played:P, ornaments:P.filter(p => p.orn).length + exp.filter(e => e.opt && e.p).length};
+    need:req.length, hit:hits.length, missed:missed.filter(e => !e.wrong), wrong:missed.filter(e => e.wrong), extra:loose, bars:barList, onsets, timed:timed.length, inTime:timed.filter(e => e.inTime).length, band:timed.length ? median(timed.map(e => e.band)) : 0, hair, pace, late, uneven, exp, played:P, ornaments:P.filter(p => p.orn).length + exp.filter(e => e.opt && e.p).length};
 }
 function qAt(score, sl, t) { const abs = t + score.secAt(sl.q0); let r = score.tempos[0]; for (const x of score.tempos) if (x.sec <= abs + 1e-9) r = x; return clamp(r.q + (abs - r.sec) * r.bpm / 60, sl.q0, sl.q1 - .001); }
 
@@ -810,8 +820,8 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 13; // shown on the page, so it can be read back
-const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
+const VERSION = 14; // shown on the page, so it can be read back
+const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
 const saveSet = () => { try { localStorage.setItem('barbybar-settings', JSON.stringify(set)); } catch (e) {} };
@@ -999,12 +1009,12 @@ async function restore(text) {
 }
 
 /* ================= progress ================= */
-function barLevel(b, hands) { // 0 nothing, 1 one hand, 2 both hands apart or together, 3 in time, 4 in time at full speed
-  if (!b) return 0; if (b.T >= 95) return 4; if (b.T) return 3; const need = hands || 3, got = (b.R ? 1 : 0) | (b.L ? 2 : 0); return b.B || (need === 3 && got === 3) ? 2 : got ? 1 : 0;
+function barLevel(b, hands) { // 0 nothing, 1 one hand, 2 both hands apart or together, 3 clean in time but slower, 4 learned
+  if (!b) return 0; if (b.known) return 4; if (b.T) return 3; const need = hands || 3, got = (b.R ? 1 : 0) | (b.L ? 2 : 0); return b.B || (need === 3 && got === 3) ? 2 : got ? 1 : 0;
 }
 const lv = i => barLevel(S.prog.bars[i], S.rec.hands[i]);
 const pkey = (f, t) => f + '-' + t;
-const passDone = (f, t) => S.prog.pass[pkey(f, t)] || {};
+const passDone = (f, t) => { const p = S.prog.pass[pkey(f, t)] || {}; return {...p, T:p.known}; }; // In time is done once the passage is learned
 const handIn = h => { for (let i = S.from; i <= S.to; i++) if (S.rec.hands[i] & (h === 'R' ? 1 : 2)) return true; return false; };
 const stageOn = s => s === 'R' || s === 'L' ? handIn(s) : s === 'B' ? handIn('R') && handIn('L') : true;
 const saveProg = () => Store.put('progress', S.prog).catch(() => {});
@@ -1013,6 +1023,16 @@ function markDone(stage, val = 1) {
   if (stage !== 'listen') for (let i = S.from; i <= S.to; i++) { const b = S.prog.bars[i] = S.prog.bars[i] || {}; b[stage] = stage === 'T' ? Math.max(b.T || 0, val) : 1; }
   saveProg();
 }
+
+/* Learned: the right notes in time, both hands, start to finish at the written speed, a set number of runs in a row. */
+const fullBpm = () => Math.round(written().bpm), atFull = () => bpm() >= fullBpm(), runsNeeded = () => E.clamp(+set.needRuns || 2, 1, 3), streak = () => (S.prog.pass[pkey(S.from, S.to)] || {}).streak || 0;
+function judge(g, whole) { // whole: both hands, not stopped early
+  g.slips = g.missed.length + g.wrong.length + g.extra.length; g.allowed = Math.floor(g.need * .02); g.notesOk = g.slips <= g.allowed; g.timeOk = g.timed < 3 || g.inTime >= g.timed * .9; g.clean = whole && g.notesOk && g.timeOk; g.full = atFull(); g.goal = runsNeeded();
+  if (!whole) return; const k = pkey(S.from, S.to), p = S.prog.pass[k] = S.prog.pass[k] || {}, had = !!p.known;
+  if (g.full) p.streak = g.clean ? Math.min(g.goal, (p.streak || 0) + 1) : 0; g.streak = p.streak || 0; // slower runs are practice and don't break the row
+  if (g.clean) markDone('T', pct()); if (g.clean && g.full && p.streak >= g.goal && !had) { p.known = Date.now(); g.learned = true; for (let i = S.from; i <= S.to; i++) (S.prog.bars[i] = S.prog.bars[i] || {}).known = 1; } g.known = !!p.known; saveProg();
+}
+const goalSay = () => { const n = runsNeeded(), k = Math.min(streak(), n); return passDone(S.from, S.to).known ? 'You\'ve learned this one. Play it again any time.' : `Learned after ${n === 1 ? 'one clean run' : n + ' clean runs in a row'} at ${fullBpm()} bpm${k ? `. You have ${k}` : ''}.`; };
 
 /* ================= opening a score ================= */
 async function openScore(id) {
@@ -1033,7 +1053,9 @@ async function goPassage(i, first) {
   S.pi = E.clamp(i, 0, S.passages.length - 1); const p = S.passages[S.pi]; S.custom = false; S.prog.pi = S.pi; if (!first) saveProg();
   await setRange(p[0], p[1]);
 }
+async function drill(a, b) { Sound.start(); await setRange(a, b, 'T'); S.drill = true; S.loop = true; refresh(); await startPerform(); }
 async function setRange(f, t, stage) {
+  if (S.drill) { S.drill = false; S.loop = false; }
   halt(); result = null; S.next = null; closePanel(); S.from = f; S.to = t; const at = S.passages.findIndex(p => p[0] === f && p[1] === t); S.custom = at < 0; if (at >= 0) S.pi = at;
   S.stage = stage || STAGES.map(s => s[0]).find(s => stageOn(s) && !passDone(f, t)[s]) || 'T'; S.hand = 'B';
   await draw(); refresh(); buildKeys(); ready();
@@ -1058,7 +1080,7 @@ const nextStage = () => { const k = STAGES.map(s => s[0]); for (let i = k.indexO
 const nextStageName = () => STAGES.find(s => s[0] === nextStage())[1].toLowerCase();
 function ready() {
   S.next = null; clearMarks(); const h = S.stage;
-  const T = {listen:'Hear it first, then learn each hand.', R:'<span class="r">Right hand.</span> I wait until you find each note.', L:'<span class="l">Left hand.</span> I wait until you find each note.', B:'Both hands. I still wait for you.', T:S.hand === 'B' ? 'Play along with the click and get graded.' : `Play along, ${S.hand === 'R' ? 'right' : 'left'} hand only.`};
+  const T = {listen:'Hear it first, then learn each hand.', R:'<span class="r">Right hand.</span> I wait until you find each note.', L:'<span class="l">Left hand.</span> I wait until you find each note.', B:'Both hands. I still wait for you.', T:S.hand === 'B' ? goalSay() : `Play along, ${S.hand === 'R' ? 'right' : 'left'} hand only.`};
   say(T[h]); refresh(); const st = E.stepsOf(E.slice(S.score, S.from, S.to, activeHand())); if (st[0]) { cursorAt(st[0].q, true); if (S.stage !== 'listen') hintKeys(st[0].notes); }
 }
 const activeHand = () => S.stage === 'R' || S.stage === 'L' ? S.stage : S.stage === 'B' ? 'B' : S.hand;
@@ -1264,20 +1286,47 @@ function finishPerform(early) {
   if (!r.played.length) { say(Midi.state === 'on' ? 'I didn\'t hear any notes.' : 'I didn\'t hear any notes. Is your piano plugged in and turned on?'); ready2(); return; }
   if (early && until < 1.5) { ready(); return; }
   const g = E.grade(S.score, r.sl, r.played, {speed:r.speed, strict:set.strict, touch:set.touch, until}); result = {...g, tempo:pct(), bpm:bpm(), hand:r.hand, early:!!early}; window.__lastResult = result;
-  S.prog.runs.push({d:Date.now(), f:S.from, t:S.to, h:r.hand, s:pct(), total:g.total, n:g.notes, ti:g.timing, dy:g.dynamics}); if (S.prog.runs.length > 400) S.prog.runs.shift();
-  const pass = !early && r.hand === 'B' && g.notes >= 90 && (g.timing === null || g.timing >= 65); result.pass = pass; if (pass) markDone('T', pct()); else saveProg();
-  S.next = pass ? (S.custom ? null : S.pi < S.passages.length - 1 ? 'passage' : null) : null; refresh(); showMarks(g);
-  if (S.loop && !early) { say(`${g.total} out of 100. Again in a moment…`); const s0 = S; r.again = setTimeout(() => { if (S === s0 && !run && S.loop && S.stage === 'T' && panelKind !== 'other' && panelKind !== 'tempo') startPerform(); }, 3200); return; }
+  judge(result, !early && r.hand === 'B');
+  S.prog.runs.push({d:Date.now(), f:S.from, t:S.to, h:r.hand, s:pct(), total:g.total, n:g.notes, ti:g.timing, dy:g.dynamics, c:result.clean ? 1 : 0}); if (S.prog.runs.length > 400) S.prog.runs.shift(); saveProg();
+  S.next = result.known && result.clean && !S.custom && S.pi < S.passages.length - 1 ? 'passage' : null; refresh(); showMarks(g);
+  if (S.loop && !early && !result.learned) { say(`${headline(result)} Again in a moment…`); const s0 = S; r.again = setTimeout(() => { if (S === s0 && !run && S.loop && S.stage === 'T' && !['other', 'tempo'].includes(panelKind)) startPerform(); }, 3200); return; }
   say(headline(result)); resultPanel(); { const e = [...g.missed, ...g.wrong].sort((a, b) => a.t - b.t)[0]; lookAt(e ? e.m : S.from); }
 }
 function ready2() { S.next = null; refresh(); }
 const spell = m => ['C','C♯','D','E♭','E','F','F♯','G','A♭','A','B♭','B'][m % 12] + (Math.floor(m / 12) - 1);
 const secs = x => { const v = Math.abs(x); return v < 1 ? Math.round(v * 100) / 100 + ' s' : v.toFixed(1) + ' s'; };
-function headline(g) { if (g.notes >= 98 && (g.timing || 0) >= 88) return '<span class="good">Beautifully done.</span>'; if (g.pass) return `<span class="good">Learned at ${g.bpm} bpm.</span>`; if (g.early) return 'Graded up to where you stopped.'; if (g.notes < 90) return `${g.missed.length + g.wrong.length} of ${g.need} notes to fix.`; return 'The notes are there. Now settle the timing.'; }
+function headline(g) {
+  const good = t => `<span class="good">${t}</span>`; if (g.learned) return good(`Learned at ${g.bpm} bpm.`); if (g.early) return 'Graded up to where you stopped.';
+  if (g.clean) return g.known ? good('Clean, and still learned.') : g.full ? good(`Clean run ${g.streak} of ${g.goal}.`) : good(`Clean at ${g.bpm} bpm.`);
+  if (g.slips > g.allowed) { const n = g.missed.length + g.wrong.length; return n ? `${n} of ${g.need} notes to fix.` : `${g.extra.length} extra note${g.extra.length > 1 ? 's' : ''} to leave out.`; }
+  return g.timeOk ? 'The notes are right and in time.' : `Right notes, ${g.inTime} of ${g.timed} in time.`;
+}
+/* Every note against the click, early above the line and late below it. */
+function timeGraph(g) {
+  if (!g.onsets.length || g.timed < 3) return ''; const bars = g.bars, W0 = Math.max(200, Math.min(wide() ? 344 : innerWidth - 36, 720)), L = 34, per = Math.max(20, (W0 - L - 4) / bars.length), W = L + per * bars.length + 4, H = innerHeight < 640 ? 108 : 132, top = 6, bot = H - 20, mid = (top + bot) / 2, idx = new Map(bars.map((b, i) => [b.m, i]));
+  const R = E.clamp(Math.max(...g.onsets.map(o => Math.abs(o.late))) * 1.15, g.band * 2.2, g.band * 4.5), y = v => mid + E.clamp(v / R, -1, 1) * (bot - top) / 2, x = q => { const m = S.score.measureAt(Math.min(q, S.score.totalQ - .001)), M = S.score.measures[m.i]; return L + per * (idx.get(m.i) + .08 + .9 * (q - M.start) / M.len); };
+  const pts = g.onsets.filter(o => idx.has(o.m)).map((o, i) => ({o, i, x:x(o.q), y:y(o.late)})), every = Math.ceil(26 / per), n1 = v => v.toFixed(1);
+  const sm = pts.map((p, i) => { const v = pts.slice(Math.max(0, i - 1), i + 2).map(z => z.y); return {x:p.x, y:v.reduce((a, b) => a + b, 0) / v.length}; }); let d = ''; sm.forEach((p, i) => { if (!i) d = `M${n1(p.x)} ${n1(p.y)}`; else { const a = sm[i-1], c = (a.x + p.x) / 2; d += `C${n1(c)} ${n1(a.y)} ${n1(c)} ${n1(p.y)} ${n1(p.x)} ${n1(p.y)}`; } });
+  const r = pts.length > bars.length * 10 && per < 60 ? 2.5 : 4, off = pts.filter(p => !p.o.ok).length;
+  return `<div class="tg"><div class="tgs"><svg width="${n1(W)}" height="${H}" viewBox="0 0 ${n1(W)} ${H}" role="img" aria-label="Timing of each note: ${g.inTime} of ${g.timed} in time, ${off ? 'the rest early or late as marked' : 'none early or late'}">
+   ${bars.map((b, i) => b.time ? `<rect class="tb" x="${n1(L + per * i)}" y="${top}" width="${n1(per)}" height="${bot - top}"/>` : '').join('')}<rect class="ok" x="${L}" y="${n1(y(-g.band))}" width="${n1(W - L - 4)}" height="${n1(y(g.band) - y(-g.band))}"/><line class="ax" x1="${L}" x2="${n1(W - 4)}" y1="${n1(mid)}" y2="${n1(mid)}"/>
+   ${bars.map((b, i) => `${i ? `<line class="bl" x1="${n1(L + per * i)}" x2="${n1(L + per * i)}" y1="${top}" y2="${bot}"/>` : ''}${i % every === 0 ? `<text x="${n1(L + per * i + 3)}" y="${H - 6}">${esc(label(b.m))}</text>` : ''}`).join('')}
+   <path class="you" d="${d}"/>${pts.map(p => `<circle class="${p.o.ok ? '' : 'off'}" cx="${n1(p.x)}" cy="${n1(p.y)}" r="${r}"/>`).join('')}
+   <text x="0" y="${top + 11}">Early</text><text x="0" y="${bot - 3}">Late</text></svg></div>
+   <p class="quiet" id="tgsay">${g.inTime} of ${g.timed} in time, within ${secs(g.band)}. Tap a dot to see it.</p></div>`;
+}
+function graphTap(e) { const s = e.target.closest && e.target.closest('.tgs svg'); if (!s || !result) return; const b = s.getBoundingClientRect(), X = e.clientX - b.left, Y = e.clientY - b.top; let best = null, bd = 900; s.querySelectorAll('circle').forEach((c, i) => { const d = (c.cx.baseVal.value - X) ** 2 + ((c.cy.baseVal.value - Y) * .5) ** 2; if (d < bd) { bd = d; best = [c, i]; } }); if (!best) return;
+  s.querySelectorAll('.sel').forEach(c => c.classList.remove('sel')); best[0].classList.add('sel'); const o = result.onsets.filter(o => result.bars.some(b => b.m === o.m))[best[1]]; $('#tgsay').textContent = `Bar ${label(o.m)}, ${o.es.map(x => x.n.name).join(' ')}: ${o.ok ? 'in time' : (Math.abs(o.late) < .1 ? Math.round(Math.abs(o.late) * 100) / 100 + ' s' : secs(o.late)) + (o.late < 0 ? ' early' : ' late')}.`; }
+/* Up to three stretches to go back to, notes first. */
+function drills(g) {
+  const v = g.bars.filter(b => b.need || b.extra.length).map(b => ({m:b.m, why:b.missed.length + b.wrong.length + b.extra.length ? 'notes' : b.time || ''})).filter(b => b.why), out = [];
+  for (const b of v) { const o = out[out.length-1]; if (o && o.b === b.m - 1 && o.why === b.why) o.b = b.m; else out.push({a:b.m, b:b.m, why:b.why}); }
+  return out.sort((p, q) => (q.why === 'notes') - (p.why === 'notes') || (q.b - q.a) - (p.b - p.a)).slice(0, 3).sort((p, q) => p.a - q.a).filter(o => o.a > S.from || o.b < S.to);
+}
 function showMarks(g) {
   clearMarks(); const COL = {ok:'#1E7A4F', bad:'#BE2F37'};
   for (const e of g.exp) { if (e.opt) { if (e.p) tint(e.n, COL.ok); continue; } if (e.p) tint(e.n, COL.ok); else { tint(e.n, COL.bad); const d = drawn(e.n)[0]; if (d) mark(d.ch, d.x, d.y + (e.n.hand === 'L' ? 17 : -17), e.wrong ? 'wrong' : 'miss', e.wrong ? spell(e.wrong.midi) : '✕'); } }
-  for (const b of g.bars) { const M = S.score.measures[b.m], a = xOf(M.start + .001); if (!a) continue; const s = a.ch.systems[a.sys]; const t = b.feel === 'late' ? 'behind' : b.feel === 'early' ? 'ahead' : b.pace && b.pace !== 'steady' ? b.pace : ''; const y = Math.max(8, s.top - 14); if (t) { const k = mark(a.ch, a.x, y, 'time', t); k.style.transform = 'translate(-6px,-50%)'; } }
+  for (const b of g.bars) { const M = S.score.measures[b.m], a = xOf(M.start + .001); if (!a) continue; const s = a.ch.systems[a.sys]; const t = b.time || ''; const y = Math.max(8, s.top - 14); if (t) { const k = mark(a.ch, a.x, y, 'time', t); k.style.transform = 'translate(-6px,-50%)'; } }
 }
 function lookAt(m) { const p = xOf(S.score.measures[m].start + .001), paper = $('#paper'); if (!p) return; const s = p.ch.systems[p.sys]; if (S.mode === 'line') glide(paper, 'scrollLeft', m === S.from ? 0 : p.ch.el.offsetLeft + p.x - 60); else glide(paper, 'scrollTop', p.ch.el.offsetTop + s.top - 40); }
 const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
@@ -1288,12 +1337,11 @@ function advice(g) {
   if (g.wrong.length) { const e = g.wrong[0]; out.push(g.wrong.length === 1 ? `In bar ${label(e.m)} you played ${spell(e.wrong.midi)} instead of ${e.n.name}.` : `${g.wrong.length} wrong notes, in ${barsSay(g.wrong.map(e => e.m))}. The first was ${spell(e.wrong.midi)} for ${e.n.name}.`); }
   if (g.extra.length) out.push(`${g.extra.length} extra note${g.extra.length > 1 ? 's' : ''}, in ${barsSay(g.extra.map(p => p.m).filter(x => x !== undefined))}.`);
   if (g.timing !== null) {
-    const rush = g.bars.filter(b => b.pace === 'rushing').map(b => b.m), drag = g.bars.filter(b => b.pace === 'dragging').map(b => b.m), lateB = g.bars.filter(b => b.feel === 'late').map(b => b.m), early = g.bars.filter(b => b.feel === 'early').map(b => b.m);
-    if (Math.abs(g.pace) > .025 && g.bars.length > 1) out.push(g.pace < 0 ? `You sped up as you went, about ${Math.round(-g.pace * 100)}% faster than the click.` : `You slowed down as you went, about ${Math.round(g.pace * 100)}% slower than the click.`);
-    else { if (rush.length) out.push(`You rushed in ${barsSay(rush)}.`); if (drag.length) out.push(`You dragged in ${barsSay(drag)}.`); }
-    if (Math.abs(g.pace) > .025 && g.bars.length > 1) { /* the drift already explains it */ }
-    else { if (lateB.length && lateB.length >= g.bars.length * .7) out.push(`You were behind the click by about ${secs(g.late)} throughout.`); else if (lateB.length) out.push(`Behind the click in ${barsSay(lateB)}.`);
-    if (early.length && early.length >= g.bars.length * .7) out.push(`You were ahead of the click by about ${secs(g.late)} throughout.`); else if (early.length) out.push(`Ahead of the click in ${barsSay(early)}.`); }
+    const all = g.bars.filter(b => b.time), ear = all.filter(b => b.time === 'early'), lat = all.filter(b => b.time === 'late'), n = g.bars.length;
+    if (Math.abs(g.pace) > .025 && n > 1) out.push(g.pace < 0 ? `You sped up as you went, about ${Math.round(-g.pace * 100)}% faster than the click.` : `You slowed down as you went, about ${Math.round(g.pace * 100)}% slower than the click.`);
+    else if (lat.length > 1 && lat.length >= n * .7) out.push(`You were behind the click by about ${secs(g.late)} throughout.${g.uneven < .03 && set.latency === null ? ' If it felt on the beat to you, measure the click delay in settings.' : ''}`);
+    else if (ear.length > 1 && ear.length >= n * .7) out.push(`You were ahead of the click by about ${secs(g.late)} throughout.`);
+    else { if (ear.length) out.push(`Ahead of the click in ${barsSay(ear.map(b => b.m))}.`); if (lat.length) out.push(`Behind the click in ${barsSay(lat.map(b => b.m))}.`); }
     if (g.uneven > .055) out.push('The notes inside the beat were uneven. A slower speed helps with that.');
   }
   if (g.dynamics !== null) {
@@ -1304,9 +1352,12 @@ function advice(g) {
 }
 function resultPanel() {
   const g = result, C = v => v === null ? 'var(--line)' : v >= 85 ? 'var(--good)' : v >= 60 ? 'var(--warn)' : 'var(--bad)', box = (v, n) => `<div style="--v:${v || 0};--c:${C(v)}"><b>${v === null ? '–' : v}</b>${n}</div>`;
-  const weak = [...g.bars].filter(b => b.need).sort((a, b) => (a.notes * 2 + (a.timing ?? 1)) - (b.notes * 2 + (b.timing ?? 1)))[0]; const isWeak = weak && (weak.notes < .9 || (weak.timing ?? 1) < .6) && S.to > S.from;
-  panel('result', `<h3>${headline(g)}</h3><div class="scores">${box(g.notes, 'Notes')}${box(g.timing, 'Timing')}${box(g.dynamics, 'Dynamics')}</div><ul class="advice">${advice(g).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
-   <div class="acts"><button class="btn ${g.pass ? '' : 'primary'}" data-act="again">Again</button>${isWeak ? `<button class="btn" data-range="${Math.max(S.from, weak.m - (weak.m === S.to ? 1 : 0))}-${Math.min(S.to, weak.m + (weak.m === S.to ? 0 : 1))}">Work on bar ${esc(label(weak.m))}</button>` : ''}${g.pass && pct() < 100 ? `<button class="btn" data-act="up">Go up to ${Math.round(written().bpm * Math.min(100, S.tempo + 10) / 100)} bpm</button>` : ''}${g.pass && !S.custom && S.pi < S.passages.length - 1 ? '<button class="btn primary" data-act="next">Next passage</button>' : ''}</div>`, true);
+  const dr = drills(g), up = Math.round(written().bpm * Math.min(100, S.tempo + 10) / 100), whole = !g.early && g.hand === 'B', dots = whole && !g.known ? `<p class="goal"><span aria-hidden="true">${Array.from({length:g.goal}, (_, i) => `<i class="${i < g.streak ? 'y' : ''}"></i>`).join('')}</span>${g.full ? (g.clean ? `${g.goal - g.streak} more in a row to learn it.` : `Learned takes ${g.goal === 1 ? 'one clean run' : g.goal + ' clean runs in a row'}.`) : `Learned counts at ${fullBpm()} bpm.`}</p>` : '';
+  const next = g.known && g.clean && !S.custom && S.pi < S.passages.length - 1, step = g.clean && !g.full;
+  panel('result', `<h3>${headline(g)}</h3>${dots}<div class="scores">${box(g.notes, 'Notes')}${box(g.timing, 'Timing')}${box(g.dynamics, 'Dynamics')}</div>${timeGraph(g)}
+   ${dr.length ? `<h4>Practice next</h4>${dr.map(o => `<div class="row"><div>${esc(rangeName(o.a, o.b))}<small>${{notes:'Notes to fix', early:'Early', late:'Late', uneven:'Uneven'}[o.why]}</small></div><button class="btn" data-drill="${o.a}-${o.b}">Loop it</button></div>`).join('')}` : ''}
+   <ul class="advice">${advice(g).map(a => `<li>${esc(a)}</li>`).join('')}</ul>
+   <div class="acts foot"><button class="btn ${next || step ? '' : 'primary'}" data-act="again">Again</button>${step ? `<button class="btn primary" data-act="up">Go up to ${up} bpm</button>` : ''}${S.custom && S.drill ? `<button class="btn" data-act="next">Back to ${esc(rangeName(...S.passages[S.pi]).replace('B', 'b'))}</button>` : ''}${next ? '<button class="btn primary" data-act="next">Next passage</button>' : ''}</div>`, true);
 }
 
 /* ================= panels ================= */
@@ -1316,7 +1367,7 @@ function closePanel() { if ($('#panel').hidden) return; $('#panel').hidden = tru
 function mapPanel() {
   const n = S.score.measures.length;
   panel('map', `<h3>Choose bars</h3><div class="map">${S.score.measures.map((m, i) => `<button class="m${lv(i)} ${i >= S.from && i <= S.to ? 'in' : ''}" data-bar="${i}" aria-label="Bar ${esc(m.label)}">${esc(m.label)}</button>`).join('')}</div>
-   <div class="legend"><span><i></i>New</span><span><i class="m1"></i>One hand</span><span><i class="m2"></i>Both hands</span><span><i class="m3"></i>In time</span><span><i class="m4"></i>Full speed</span></div>
+   <div class="legend"><span><i></i>New</span><span><i class="m1"></i>One hand</span><span><i class="m2"></i>Both hands</span><span><i class="m3"></i>Clean, slower</span><span><i class="m4"></i>Learned</span></div>
    <p class="quiet" id="pick">Tap a first bar, then a last bar, to practice your own range.</p>
    <div class="acts"><button class="btn" data-range="0-${n - 1}">Whole piece</button><button class="btn" data-act="editpass">Change passages</button></div>
    <h4>Passages</h4><div class="plist">${S.passages.map((p, i) => { const d = passDone(p[0], p[1]); return `<button class="p ${!S.custom && i === S.pi ? 'here' : ''}" data-pass="${i}"><span>${rangeName(p[0], p[1])}</span><span class="dots" aria-label="${STAGES.filter(s => d[s[0]]).length} of 5 steps done">${STAGES.map(s => `<i class="${d[s[0]] ? 'y' : ''}"></i>`).join('')}</span></button>`; }).join('')}</div>`);
@@ -1347,7 +1398,8 @@ function settingsPanel() {
    <div class="row"><div>Hand<small>For Listen and In time</small></div>${seg('hand', [['L', 'Left'], ['B', 'Both'], ['R', 'Right']], S.hand)}</div>
    <div class="row"><div>Play the other hand<small>When you play one hand in time</small></div>${seg('other', [[false, 'Off'], [true, 'On']], set.other)}</div>
    <div class="row"><div>Show the next keys</div>${seg('hints', [['always', 'Always'], ['slip', 'If stuck'], ['never', 'Never']], set.hints)}</div>
-   <div class="row"><div>Grading</div>${seg('strict', [['relaxed', 'Relaxed'], ['normal', 'Normal'], ['strict', 'Strict']], set.strict)}</div>
+   <div class="row"><div>Grading<small>In time means within ${{relaxed:'0.09', normal:'0.06', strict:'0.04'}[set.strict]} s</small></div>${seg('strict', [['relaxed', 'Relaxed'], ['normal', 'Normal'], ['strict', 'Strict']], set.strict)}</div>
+   <div class="row"><div>Learned after<small>Clean runs in a row at full tempo</small></div>${seg('needRuns', [1, 2, 3].map(x => [x, x]), runsNeeded())}</div>
    <div class="row"><div>Bars in a row<small>Fewer bars, larger notes</small></div>${seg('perRow', [1, 2, 3, 4, 5, 6].map(x => [x, x]), set.layout === 'line' ? '' : perRow())}</div>
    <div class="row"><div>Notation</div>${seg('layout', [['auto', 'Rows'], ['line', 'One long line']], set.layout)}</div>
    ${set.layout === 'line' ? `<div class="row"><div>Line size</div>${seg('size', [['0.8', 'Small'], ['1', 'Medium'], ['1.25', 'Large']], set.size)}</div>` : ''}
@@ -1433,14 +1485,15 @@ const acts = {
   go:() => { if (run) { run.kind === 'perform' ? finishPerform(true) : (halt(), ready()); return; } if (S.next === 'stage') { setStage(nextStage()); return; } if (S.next === 'passage') { goPassage(S.pi + 1); return; } S.stage === 'listen' ? startListen() : S.stage === 'T' ? startPerform() : startLearn(); },
   again:() => { closePanel(); startPerform(); }, up:() => { setTempo(Math.min(100, S.tempo + 10)); closePanel(); startPerform(); }, editpass:editPassages, savepass:savePassages, 'cal-time':calTime, 'cal-touch':calTouch, backup, demo:async () => openScore(await addXml(demoXml(), 'Example'))
 };
+document.addEventListener('click', graphTap);
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (e.target.id === 'scrim') { closePanel(); return; } if (!b) return; if (skipClick === b) { skipClick = null; return; } const d = b.dataset;
   try {
     if (d.act) await acts[d.act](); else if (d.open) await openScore(d.open);
     else if (d.del) { if (b.classList.contains('sure')) { await Store.del('scores', d.del); await Store.del('progress', d.del); showLibrary(); } else { b.classList.add('sure'); b.style.color = 'var(--bad)'; toast('Tap the bin again to remove this score and its progress.'); setTimeout(() => { b.classList.remove('sure'); b.style.color = ''; }, 3500); } }
     else if (d.stage) { if (d.stage === 'listen' && S.stage === 'listen' && !run) startListen(); else setStage(d.stage); } else if (d.pass) await goPassage(+d.pass); else if (d.bar) pickBar(+d.bar); else if (d.range) { const [f, t] = d.range.split('-').map(Number); await setRange(f, t); }
-    else if (d.split) $('#plist').value = E.autoPassages(S.score, +d.split).map(p => p[0] === p[1] ? label(p[0]) : `${label(p[0])}-${label(p[1])}`).join(', '); else if (d.tempo) setTempo(+d.tempo);
-    else if (d.set) { let v = d.v === 'true' ? true : d.v === 'false' ? false : d.v; if (d.set === 'hand') { S.hand = v; if (S.stage !== 'listen') S.stage = 'T'; } else { set[d.set] = v; saveSet(); } b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (d.set === 'perRow') set.layout = 'auto'; if (d.set === 'perRow' || d.set === 'layout') settingsPanel(); if (['perRow', 'layout', 'size'].includes(d.set)) { saveSet(); await draw(); } room(); halt(); const k = panelKind; ready(); panelKind = k; }
+    else if (d.drill) await drill(...d.drill.split('-').map(Number)); else if (d.split) $('#plist').value = E.autoPassages(S.score, +d.split).map(p => p[0] === p[1] ? label(p[0]) : `${label(p[0])}-${label(p[1])}`).join(', '); else if (d.tempo) setTempo(+d.tempo);
+    else if (d.set) { let v = d.v === 'true' ? true : d.v === 'false' ? false : d.v; if (d.set === 'hand') { S.hand = v; if (S.stage !== 'listen') S.stage = 'T'; } else { set[d.set] = v; saveSet(); } b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (d.set === 'perRow') set.layout = 'auto'; if (['perRow', 'layout', 'strict'].includes(d.set)) settingsPanel(); if (['perRow', 'layout', 'size'].includes(d.set)) { saveSet(); await draw(); } room(); halt(); const k = panelKind; ready(); panelKind = k; }
   } catch (err) { console.error(err); toast(err.message || 'Something went wrong. Try again.'); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'cvol') { set.clickVol = +e.target.value; saveSet(); } if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });

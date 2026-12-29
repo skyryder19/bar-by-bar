@@ -96,7 +96,7 @@ h1{font:600 32px/1.1 var(--score);letter-spacing:-.01em}
 /* panel */
 #scrim{position:absolute;inset:0;background:#0006;z-index:20}
 #panel{position:absolute;z-index:21;left:0;right:0;bottom:0;max-height:86%;background:var(--panel);border-radius:18px 18px 0 0;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 -8px 40px #0003}
-#panel.result{max-height:min(60%,460px)}
+#panel.result{max-height:min(76%,640px)}#panel.result #panel-body{padding-bottom:0}.foot{position:sticky;bottom:0;background:var(--panel);margin-top:8px;padding:10px 0 calc(14px + env(safe-area-inset-bottom))}
 #panel .close{position:absolute;right:8px;top:9px;z-index:1;background:var(--panel)}
 #panel-body{overflow-y:auto;padding:18px 18px calc(22px + env(safe-area-inset-bottom))}
 #panel h3{font:600 23px/1.2 var(--score);margin-bottom:12px;padding-right:40px}
@@ -114,6 +114,9 @@ textarea{width:100%;min-height:96px;font-size:16px}
 .scores div{border-top:4px solid var(--line);padding-top:6px;font-size:14px;color:var(--soft);position:relative}
 .scores div::before{content:"";position:absolute;top:-4px;left:0;height:4px;width:calc(var(--v)*1%);background:var(--c)}
 .scores b{display:block;font-size:25px;line-height:1.15;color:var(--ink);font-variant-numeric:tabular-nums}
+.goal{display:flex;align-items:center;gap:9px;margin:-6px 0 12px;font-size:15px;color:var(--soft)}.goal span{display:flex;gap:5px}.goal i{width:14px;height:14px;border-radius:50%;border:2px solid var(--soft)}.goal i.y{background:var(--good);border-color:var(--good)}
+.tgs{overflow-x:auto;overflow-y:hidden}.tg svg{display:block;touch-action:pan-x pan-y}.tg text{font:500 12px/1 var(--sans);fill:var(--soft)}.tg .ok{fill:var(--good);opacity:.16}.tg .tb{fill:var(--warn);opacity:.15}.tg .ax{stroke:var(--soft);stroke-width:1}.tg .bl{stroke:var(--line);stroke-width:1}
+.tg .you{fill:none;stroke:var(--ink);stroke-width:2;stroke-linecap:round;opacity:.55}.tg circle{fill:var(--ink);stroke:var(--panel);stroke-width:1.5}.tg circle.off{fill:var(--warn)}.tg circle.sel{stroke:var(--ink);stroke-width:3}.tg p{margin:4px 0 6px}
 .advice{margin:0;padding:0;list-style:none}.advice li{padding:7px 0;border-top:1px solid var(--line);font-size:15.5px}
 .map{display:grid;grid-template-columns:repeat(auto-fill,minmax(38px,1fr));gap:4px}
 .map button{min-height:44px;border-radius:6px;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;background:var(--m0);color:var(--ink)}
@@ -138,6 +141,7 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
   #scrim.clear{background:none;pointer-events:none}
 }
 @media (max-width:374px){#controls{gap:6px}#go{min-width:70px}#t-click{padding:0 6px}.toggle{padding:0 8px;font-size:13px}.tempo .icon{width:32px}#path button{font-size:12.5px}}
+@media (max-height:640px){#panel.result{max-height:82%}#panel.result h3{font-size:20px;margin-bottom:8px}#panel.result h4{margin:8px 0 2px}#panel.result .goal{margin:-3px 0 8px;font-size:14px}#panel.result .scores{margin:0 0 6px}#panel.result .scores div{padding-top:3px;font-size:13px}#panel.result .scores b{font-size:20px}#panel.result .foot{margin-top:4px;padding:8px 0 10px}#panel.result #panel-body{padding-top:14px}}
 #practice.nokeys #keys-wrap{display:none}
 #practice.real #keys-wrap{height:54px}#practice.real .k span{display:none}
 @media (max-height:920px) and (max-width:1000px){#practice.playing .top,#practice.playing .passage,#practice.playing #path{display:none}#practice.playing #say{min-height:30px;padding:5px 12px}#practice.playing #controls{margin-top:0}}

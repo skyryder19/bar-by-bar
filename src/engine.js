@@ -428,7 +428,11 @@ function grade(score, sl, played, opts = {}) {
   H.forEach(e => { e.off = e.trend - (e.seg ? (segBase[e.seg] || 0) : 0); e.jit = e.dev - e.trend; });
   const timed = H.filter(e => !e.n.free);
   const f = (x, a, b) => clamp(1 - (Math.abs(x) - a) / (b - a), 0, 1);
-  timed.forEach(e => { const bt = beatAt(e.q); const a = clamp(.05 * bt, .028, .045) * K, b = clamp(.26 * bt, .11, .23) * K; e.ts = .5 * f(e.off, a * 1.6, b * 1.3) + .5 * f(e.jit, a, b); });
+  // Against the click itself: inside the band a note is in time, and the score falls to nothing at two and a half times that.
+  timed.forEach(e => { e.band = clamp(.1 * beatAt(e.q), .035, .06) * K; e.cl = e.dev - (e.seg ? (segBase[e.seg] || 0) : 0); e.ts = f(e.cl, e.band, e.band * 2.5); e.inTime = Math.abs(e.cl) <= e.band; });
+  // Notes struck together make one point on the graph.
+  const onsets = []; timed.forEach(e => { const o = onsets[onsets.length-1]; if (o && Math.abs(o.t - e.t) < .012) o.es.push(e); else onsets.push({t:e.t, q:e.q, m:e.m, band:e.band, es:[e]}); });
+  onsets.forEach(o => { o.late = median(o.es.map(e => e.cl)); o.ok = Math.abs(o.late) <= o.band; });
   const timingScore = timed.length >= 3 ? 100 * mean(timed.map(e => e.ts)) : null;
 
   /* Loudness, bar by bar, only where the score says something about it. */
@@ -453,6 +457,8 @@ function grade(score, sl, played, opts = {}) {
     const hb = hits.filter(e => e.m === b.m); if (hb.length) { b.level = mean(hb.map(e => e.lv)); b.want = mean(hb.map(e => e.n.level)); b.marked = score.marked(M.start + M.len / 2);
       if (b.marked && hb.length >= 2) { const d = b.level - b.want; b.dyn = clamp(1 - (Math.abs(d) - .9 * K) / 2.4, 0, 1); b.dynDir = d > .9 * K + .3 ? 'loud' : d < -.9 * K - .3 ? 'soft' : 'ok'; dynBars.push(b); } }
   }
+  for (const b of barList) { const v = onsets.filter(o => o.m === b.m); if (!v.length) continue; const bad = v.filter(o => !o.ok), md = median(v.map(o => o.late)); // which bars the graph marks
+    if (Math.abs(md) > v[0].band || bad.length > v.length * .34) { const e = bad.filter(o => o.late < 0).length; b.time = e >= bad.length * .75 ? 'early' : e <= bad.length * .25 ? 'late' : 'uneven'; } }
   const hair = []; for (const h of score.segs.hair) { if (h.q < sl.q0 - EPS || h.end > sl.q1 + EPS || h.end - h.q < .9) continue;
     const v = hits.filter(e => e.q >= h.q - EPS && e.q <= h.end + EPS); if (v.length < 4 || v[v.length-1].q - v[0].q < .5) continue;
     const mq = mean(v.map(e => e.q)), ml = mean(v.map(e => e.lv)); let sxy = 0, sxx = 0; v.forEach(e => { sxy += (e.q - mq) * (e.lv - ml); sxx += (e.q - mq) ** 2; });
@@ -465,7 +471,7 @@ function grade(score, sl, played, opts = {}) {
   let wSum = 60, tot = 60 * notesScore; if (timingScore !== null) { wSum += 25; tot += 25 * timingScore; } if (dynScore !== null) { wSum += 15; tot += 15 * dynScore; }
   let total = tot / wSum; if (!P.length) total = 0; total = Math.min(total, notesScore + 12);
   return {total:Math.round(total), notes:Math.round(notesScore), timing:timingScore === null || !P.length ? null : Math.round(timingScore), dynamics:dynScore === null ? null : Math.round(dynScore),
-    need:req.length, hit:hits.length, missed:missed.filter(e => !e.wrong), wrong:missed.filter(e => e.wrong), extra:loose, bars:barList, hair, pace, late, uneven, exp, played:P, ornaments:P.filter(p => p.orn).length + exp.filter(e => e.opt && e.p).length};
+    need:req.length, hit:hits.length, missed:missed.filter(e => !e.wrong), wrong:missed.filter(e => e.wrong), extra:loose, bars:barList, onsets, timed:timed.length, inTime:timed.filter(e => e.inTime).length, band:timed.length ? median(timed.map(e => e.band)) : 0, hair, pace, late, uneven, exp, played:P, ornaments:P.filter(p => p.orn).length + exp.filter(e => e.opt && e.p).length};
 }
 function qAt(score, sl, t) { const abs = t + score.secAt(sl.q0); let r = score.tempos[0]; for (const x of score.tempos) if (x.sec <= abs + 1e-9) r = x; return clamp(r.q + (abs - r.sec) * r.bpm / 60, sl.q0, sl.q1 - .001); }
 
