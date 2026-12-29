@@ -154,3 +154,5 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
   #stage{min-height:100px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+#panel.result .foot .btn{flex:1 1 auto;white-space:nowrap;padding-left:14px;padding-right:14px}
+#panel.result h3+.scores{margin-top:20px}

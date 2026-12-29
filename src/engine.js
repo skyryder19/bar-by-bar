@@ -84,7 +84,7 @@ function parseScore(xmlText) {
   if (!parts.length) throw new Error('This score has no notes in it.');
 
   const measures = [], raw = [], tempos = [], dynMarks = [], wedges = [], pedals = [];
-  let hasRepeats = false, staffBase = 0, title = null, composer = null;
+  const sect = [], slurMarks = []; let hasRepeats = false, staffBase = 0, title = null, composer = null;
   const w = root.querySelector('work > work-title'), mt = kid(root, 'movement-title');
   title = (w && w.textContent.trim()) || (mt && mt.textContent.trim()) || null;
   const cr = root.querySelector('identification > creator[type="composer"]'); composer = cr ? cr.textContent.trim() : null;
@@ -105,7 +105,7 @@ function parseScore(xmlText) {
           const k = kid(el, 'key'); if (k) fifths = num(k, 'fifths', fifths);
         } else if (tag === 'backup') pos -= num(el, 'duration', 0) / div;
         else if (tag === 'forward') { pos += num(el, 'duration', 0) / div; maxPos = Math.max(maxPos, pos); }
-        else if (tag === 'barline') { if (kid(el, 'repeat') || kid(el, 'ending')) hasRepeats = true; }
+        else if (tag === 'barline') { if (kid(el, 'repeat') || kid(el, 'ending')) hasRepeats = true; const st = txt(el, 'bar-style') || ''; if (kid(el, 'repeat') || /light-light|heavy/.test(st)) sect.push(i + (el.getAttribute('location') === 'left' || (!el.hasAttribute('location') && pos < EPS) ? 0 : 1)); }
         else if (tag === 'sound') { const t = parseFloat(el.getAttribute('tempo')); if (t > 0) items.push({k:'tempo', q:pos, bpm:t}); }
         else if (tag === 'direction') {
           const q = pos + num(el, 'offset', 0) / div;
@@ -117,7 +117,7 @@ function parseScore(xmlText) {
           }
           let words = '';
           for (const dt of kids(el, 'direction-type')) for (const x of dt.children) {
-            if (x.tagName === 'words') words += ' ' + x.textContent;
+            if (x.tagName === 'words') words += ' ' + x.textContent; else if (x.tagName === 'rehearsal' || x.tagName === 'segno' || x.tagName === 'coda') sect.push(i);
             else if (x.tagName === 'metronome') {
               const u = {whole:4,half:2,quarter:1,eighth:.5,'16th':.25}[txt(x, 'beat-unit')], pm = num(x, 'per-minute', NaN);
               if (u && pm > 0) { unit = u * (kid(x, 'beat-unit-dot') ? 1.5 : 1); mTempo = pm * unit; }
@@ -129,7 +129,7 @@ function parseScore(xmlText) {
             } else if (x.tagName === 'wedge') items.push({k:'wedge', q, type:x.getAttribute('type'), n:(x.getAttribute('number')||'1') + ':' + staff, staff});
             else if (x.tagName === 'pedal') items.push({k:'ped', q, type:x.getAttribute('type')});
           }
-          if (sTempo || mTempo) items.push({k:'tempo', q, bpm:sTempo || mTempo, unit});
+          if (sTempo || mTempo) items.push({k:'tempo', q, bpm:sTempo || mTempo, unit, marked:!!(mTempo || words.trim())});
           const lw = words.toLowerCase();
           if (sDyn) items.push({k:'dyn', q, level:velToLevel(sDyn * .9), staff, soft:true});
           if (/cresc/.test(lw) && !/decresc/.test(lw)) items.push({k:'ramp', q, dir:1, staff});
@@ -149,6 +149,7 @@ function parseScore(xmlText) {
             const no = kid(el, 'notations');
             if (no) {
               for (const t of kids(no, 'tied')) { const ty = t.getAttribute('type'); if (ty === 'stop') nt.tieIn = true; if (ty === 'start') nt.tieOut = true; }
+              for (const t of kids(no, 'slur')) items.push({k:'slur', q:start, type:t.getAttribute('type'), n:(t.getAttribute('number') || '1') + '/' + pi});
               if (kid(no, 'arpeggiate')) nt.arp = true;
               if (kid(no, 'fermata')) nt.fermata = true;
               const ar = kid(no, 'articulations'); if (ar && (kid(ar, 'accent') || kid(ar, 'strong-accent'))) nt.accent = true;
@@ -185,10 +186,11 @@ function parseScore(xmlText) {
     if (it.k === 'note') { it.m = m.i; it.rq = it.q; it.q = q;
       if (it.grace) it.mainQ = it.graceTo === -1 ? m.start + m.len : m.start + it.graceTo;
       raw.push(it); }
-    else if (it.k === 'tempo') tempos.push({q, bpm:it.bpm, unit:it.unit || null});
+    else if (it.k === 'tempo') tempos.push({q, bpm:it.bpm, unit:it.unit || null, marked:!!it.marked});
     else if (it.k === 'dyn' || it.k === 'ramp') dynMarks.push({...it, q});
     else if (it.k === 'wedge') wedges.push({...it, q});
     else if (it.k === 'ped') pedals.push({q, type:it.type});
+    else if (it.k === 'slur') slurMarks.push({q, type:it.type, n:it.n});
     else if (it.k === 'fermRest') (measures.fermRests = measures.fermRests || []).push(q + it.dur);
   } delete m.src; });
 
@@ -229,6 +231,7 @@ function parseScore(xmlText) {
 
   if (!tempos.length || tempos[0].q > EPS) tempos.unshift({q:0, bpm:tempos.length ? tempos[0].bpm : 100, unit:tempos.length ? tempos[0].unit : null});
   tempos.sort((a, b) => a.q - b.q);
+  const slurs = []; { const o = {}; slurMarks.sort((a, b) => a.q - b.q || (a.type === 'stop' ? -1 : 1)); for (const x of slurMarks) { if (x.type === 'start') (o[x.n] = o[x.n] || []).push(x.q); else if (x.type === 'stop' && (o[x.n] || []).length) slurs.push({a:o[x.n].pop(), b:x.q}); } }
   tempos.forEach((t, i) => { if (!t.unit && i) t.unit = tempos[i-1].unit; }); // the note value the score counts its speed in
   let sec = 0; tempos.forEach((t, i) => { if (i) sec += (t.q - tempos[i-1].q) * 60 / tempos[i-1].bpm; t.sec = sec; });
   const tempoAt = q => { let r = tempos[0]; for (const t of tempos) { if (t.q <= q + 1e-6) r = t; else break; } return r; };
@@ -271,7 +274,7 @@ function parseScore(xmlText) {
   if (renum) parts.forEach(p => kids(p, 'measure').forEach((m, i) => { m.setAttribute('number', i + 1); m.removeAttribute('implicit'); }));
   const firstNo = renum ? 1 : nums[0];
   const engraveXml = new XMLSerializer().serializeToString(doc);
-  return {title:title || 'Untitled', composer, measures, notes, tempos, pedals, segs, resets, notices, totalQ, nStaves, trills:lens, firstNo, engraveXml,
+  return {title:title || 'Untitled', composer, measures, notes, slurs, sections:[...new Set(sect)], tempos, pedals, segs, resets, notices, totalQ, nStaves, trills:lens, firstNo, engraveXml,
     tempoAt, secAt, levelAt, marked, measureAt};
 }
 
@@ -509,7 +512,42 @@ function countIn(score, from, speed) {
   const M = score.measures[from], beats = Math.max(2, Math.round(M.beats * 4 / M.beatType / M.beatQ)), d = 60 / score.tempoAt(M.start).bpm * M.beatQ / speed;
   const n = beats <= 2 ? beats * 2 : beats; return {n, beat:d, len:n * d, per:beats};
 }
+/* Where the music breathes. Each barline gets a score from what is written around it: section lines, changes of key, metre
+   or speed, slurs that end or run across, long notes and rests, music that comes back, and changes of texture. The split
+   is then the one with the best total, with a pull towards four bars and towards an amount of notes that fits one sitting. */
+function phraseScores(score) {
+  const M = score.measures, N = M.length, B = new Array(N).fill(0), by = M.map(() => []); score.notes.forEach(n => { if (!n.grace) by[n.m].push(n); });
+  const S = score.slurs, near = (a, b) => Math.abs(a - b) < .01;
+  // the tune: the highest note at each moment, from the right hand where it plays
+  const tune = by.map(ns => { const r = ns.some(n => n.hand !== 'L') ? ns.filter(n => n.hand !== 'L') : ns, o = new Map(); for (const n of r) { const c = o.get(n.q); if (!c || n.midi > c.midi) o.set(n.q, n); } return [...o.values()].sort((a, b) => a.q - b.q); });
+  const sig = by.map((ns, i) => new Set(ns.map(n => Math.round((n.q - M[i].start) * 12) * 200 + n.midi))), same = (a, b) => { const x = sig[a], y = sig[b]; if (!x || !y || !x.size || !y.size) return 0; let k = 0; for (const v of x) if (y.has(v)) k++; return 2 * k / (x.size + y.size); };
+  const beat = by.map((ns, i) => { const o = new Array(12).fill(0); ns.forEach(n => o[Math.min(11, Math.floor((n.q - M[i].start) / M[i].len * 12 + 1e-6))]++); return o; });
+  const feel = by.map((ns, i) => { const L = ns.filter(n => n.hand === 'L'), Rr = ns.filter(n => n.hand !== 'L'), on = x => new Set(x.map(n => Math.round(n.q * 24))).size / M[i].len; return {l:on(L), r:on(Rr), hl:L.length ? mean(L.map(n => n.midi)) : null, hr:Rr.length ? mean(Rr.map(n => n.midi)) : null, v:ns.length ? mean(ns.map(n => n.level)) : null, beat:beat[i]}; });
+  const avg = (a, b, k) => { const v = feel.slice(Math.max(0, a), Math.min(N, b)).map(f => f[k]).filter(x => x !== null); return v.length ? mean(v) : null; }, gap = (i, k, unit) => { const a = avg(i - 2, i, k), b = avg(i, i + 2, k); return a === null || b === null ? (a === b ? 0 : 1) : Math.min(1, Math.abs(a - b) / unit); };
+  for (let i = 1; i < N; i++) {
+    const q = M[i].start, a = M[i-1], b = M[i]; let v = 0;
+    if (score.sections.includes(i)) v += 5; if (a.fifths !== b.fifths) v += 4; if (a.beats !== b.beats || a.beatType !== b.beatType) v += 3;
+    if (score.tempos.some(t => t.marked && near(t.q, q))) v += 2.5;
+    if (by[i-1].some(n => n.fermata && n.end > q - a.len / 2)) v += 3;
+    if (S.length) { if (S.some(s => s.a < q - .01 && s.b > q + .01)) v -= 1.5; else if (S.some(s => s.b > q - a.len - .01 && s.b < q)) v += S.some(s => near(s.a, q)) ? 1.5 : .8; }
+    const last = tune[i-1][tune[i-1].length - 1], first = tune[i][0]; // a rest or a long last note before the barline
+    if (!tune[i-1].length || !tune[i].length) v += tune[i].length ? 2 : .5; else { const hold = (q - last.q) / a.len, usual = median(tune[i-1].concat(tune[i-2] || []).slice(-9).map((n, k, l) => k ? n.q - l[k-1].q : null).filter(x => x > 0)) || a.len; if (last.end > q + .01) v -= 1; else { v += Math.min(1.5, Math.max(0, hold - .2) * 2); if (q - last.end > a.len * .1) v += .8; if (q - last.q > usual * 1.9) v += .5; } }
+    let back = 0; for (let j = 0; j < i - 1; j++) { const s1 = same(i, j), s2 = s1 > .7 ? same(i + 1, j + 1) : 0; if (s2 > .6) { const before = j ? same(i - 1, j - 1) : 0; back = Math.max(back, (s1 + s2) / 2 * (1 - before) * (i - j >= 4 ? 1 : .5)); } } v += 3 * back; // music heard before starts again here
+    v += 1.3 * gap(i, 'l', 2) + 1.1 * gap(i, 'r', 2.5) + .8 * gap(i, 'hl', 10) + .8 * gap(i, 'hr', 10) + .7 * gap(i, 'v', 1.5);
+    const cos = (x, y) => { const d = Math.sqrt(x.reduce((s, z) => s + z * z, 0) * y.reduce((s, z) => s + z * z, 0)); return d ? x.reduce((s, z, k) => s + z * y[k], 0) / d : 0; }; v += .8 * (1 - cos(beat[i-1], beat[i]));
+    B[i] = v;
+  }
+  return B;
+}
+function smartPassages(score) {
+  const M = score.measures, N = M.length, B = phraseScores(score), full = median(M.map(m => m.len)), work = M.map(m => new Set(score.notes.filter(n => n.m === m.i && !n.grace).map(n => Math.round(n.q * 24))).size), up = N > 1 && M[0].len < full * .8 ? 1 : 0;
+  const run = M.map(m => score.notes.some(n => n.m === m.i && n.free)), shape = {1:5, 2:2.8, 3:1.6, 4:0, 5:1, 6:1.1, 7:2.2, 8:2.2}, best = new Array(N + 1).fill(Infinity), from = new Array(N + 1).fill(0); best[0] = 0;
+  for (let e = 1; e <= N; e++) for (let a = Math.max(0, e - 9); a < e; a++) { const pick = a === 0 ? up : 0, len = e - a - pick; if (len > 8 || (len < 1 && N > 1)) continue; let w = 0, r = 0; for (let i = a; i < e; i++) { w += work[i]; if (run[i]) r++; }
+    let c = shape[clamp(Math.round(len + r * 1.6), 1, 8)] + Math.max(0, r - 1) * 2; if (w > 72) c += (w - 72) / 20; if (w < 16 && len < 6) c += (16 - w) / 8; if (len > 5 && w > 48) c += (w - 48) / 16; // busy bars come in smaller helpings, sparse ones in larger
+    const v = best[a] + c - (a ? B[a] : 0) + 1.6; if (v < best[e] - 1e-9) { best[e] = v; from[e] = a; } }
+  const out = []; for (let e = N; e > 0; e = from[e]) out.unshift([from[e], e - 1]); return out;
+}
 function autoPassages(score, size) { const out = [], N = score.measures.length; for (let i = 0; i < N; i += size) out.push([i, Math.min(N - 1, i + size - 1)]); if (out.length > 1 && out[out.length-1][1] - out[out.length-1][0] + 1 < size / 2) { const l = out.pop(); out[out.length-1][1] = l[1]; } return out; }
-return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
+return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, performance:performance_, clicks, countIn, written, autoPassages, smartPassages, phraseScores, levelName, levelToVel, velToLevel, median, mean, clamp, inHand};
 })();
 if (typeof module !== 'undefined') module.exports = Engine;

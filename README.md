@@ -5,6 +5,8 @@ listen, right hand, left hand, together, then in time with a grade for notes, ti
 
 A passage counts as learned after two clean runs in a row at the written tempo, both hands, start to finish. Clean means the right notes (one slip in fifty is allowed) with nine in ten of them in time. Slower runs are practice. The number of runs can be changed in settings.
 
+A new score is split into passages at its phrases: section lines, changes of key, metre or speed, slurs, long notes and rests, returning music and changes of texture, with a pull towards four bars. After a graded run the page offers the weakest few bars as a drill, which loops until it comes out clean and then goes back to the passage.
+
 `index.html` is the whole app in one file. Scores and progress stay in the browser that opened it.
 
 - **iPhone and iPad:** open it in a browser app with Web MIDI, such as MIDIWeb Browser. Safari and Chrome there have no Web MIDI.
