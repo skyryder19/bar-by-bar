@@ -138,6 +138,9 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
   #scrim.clear{background:none;pointer-events:none}
 }
 @media (max-width:374px){#controls{gap:6px}#go{min-width:70px}#t-click{padding:0 6px}.toggle{padding:0 8px;font-size:13px}.tempo .icon{width:32px}#path button{font-size:12.5px}}
+#practice.nokeys #keys-wrap{display:none}
+#practice.real #keys-wrap{height:54px}#practice.real .k span{display:none}
+@media (max-height:920px) and (max-width:1000px){#practice.playing .top,#practice.playing .passage,#practice.playing #path{display:none}#practice.playing #say{min-height:30px;padding:5px 12px}#practice.playing #controls{margin-top:0}}
 /* phone on its side */
 @media (max-height:480px){
   #keys-wrap{height:58px}.k span{display:none}

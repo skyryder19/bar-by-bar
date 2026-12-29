@@ -19,9 +19,10 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 11; // shown on the page, so it can be read back
-const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
+const VERSION = 12; // shown on the page, so it can be read back
+const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
+if (set.layout !== 'line') set.layout = 'auto';
 const saveSet = () => { try { localStorage.setItem('barbybar-settings', JSON.stringify(set)); } catch (e) {} };
 
 /* ================= sound ================= */
@@ -144,6 +145,7 @@ let result = null;
 const STAGES = [['listen','Listen'],['R','Right'],['L','Left'],['B','Together'],['T','In time']];
 
 function ui() {
+  room();
   const on = Midi.state === 'on', found = Midi.state === 'found', listed = found || Midi.state === 'listed';
   document.querySelectorAll('.midi').forEach(b => { b.classList.toggle('on', on); b.classList.toggle('listed', listed); b.querySelector('span').textContent = on ? (b.closest('.top') ? 'Piano' : 'Piano connected') : found ? 'Press a key' : listed ? 'No piano yet' : 'No piano'; b.setAttribute('aria-label', on ? 'Piano connected: ' + Midi.name : found ? 'Found ' + Midi.name + '. Press a key on it.' : listed ? 'No piano heard yet. Press a key on it.' : 'No piano connected'); });
   if (panelKind === 'midi') midiPanel(true);
@@ -259,7 +261,7 @@ function refresh() {
   $('#tempo b').textContent = bpm(); $('#tempo span').textContent = 'bpm'; $('#tempo').setAttribute('aria-label', `Speed: ${bpm()} beats a minute, ${pct()}% of the written speed`);
   $('#t-loop').setAttribute('aria-pressed', S.loop); $('#t-click').setAttribute('aria-pressed', clickOn());
   const g = $('#go'); g.textContent = run ? 'Stop' : S.next === 'stage' ? 'Next: ' + nextStageName() : S.next === 'passage' ? 'Next passage' : S.stage === 'listen' ? 'Play' : 'Start';
-  if (S.osmd) dimHands();
+  room(); if (S.osmd) dimHands();
 }
 const nextStage = () => { const k = STAGES.map(s => s[0]); for (let i = k.indexOf(S.stage) + 1; i < k.length; i++) if (stageOn(k[i])) return k[i]; return null; };
 const nextStageName = () => STAGES.find(s => s[0] === nextStage())[1].toLowerCase();
@@ -272,38 +274,52 @@ const activeHand = () => S.stage === 'R' || S.stage === 'L' ? S.stage : S.stage 
 async function setStage(k) { halt(); closePanel(); result = null; S.next = null; S.stage = k; if (k !== 'T' && k !== 'listen') S.hand = 'B'; refresh(); ready(); }
 
 /* ================= notation ================= */
-const layoutMode = () => set.layout === 'auto' ? ($('#stage').clientWidth >= 560 && $('#stage').clientHeight >= 400 ? 'page' : 'line') : set.layout;
+const layoutMode = () => set.layout === 'line' ? 'line' : 'page';
+/* Bars in each row: 3 unless chosen, or 4 on a wide computer window. */
+const perRow = () => E.clamp(+set.perRow || (innerWidth >= 1000 && Math.min(innerWidth, innerHeight) > 700 ? 4 : 3), 1, 6);
+const READABLE = .66, LARGEST = 1.15; // below the first the notes are too small to read at the piano, above the second they only waste room. A number picked by hand may go smaller
+/* Leave room for two rows while playing, where the screen has it. */
+function largest() { const p = $('#practice'), on = p.classList.contains('playing'); p.classList.add('playing'); const h = $('#stage').clientHeight; if (!on) p.classList.remove('playing'); return Math.round(E.clamp(h / 470, .8, LARGEST) * 20) / 20; }
+/* Share the bars out into rows: as many as asked for, fewer where they are so full that the notes would get too small. */
+function planRows(W, want, most) {
+  const ML = S.osmd.GraphicSheet.MeasureList, need = m => Math.max(60, ...(ML[m] || []).map(x => x ? x.minimumStaffEntriesWidth * 10 : 0)) * 1.1 + 6, M = S.score.measures;
+  const lead = m => 50 + Math.abs(M[m].fifths || 0) * 10 + (m === S.from || (m && (M[m].beats !== M[m-1].beats || M[m].beatType !== M[m-1].beatType)) ? 24 : 0), rows = [];
+  for (let a = S.from; a <= S.to;) {
+    let n = Math.min(want, S.to - a + 1), z = 0, sum = 0; const fit = k => { sum = lead(a); for (let i = 0; i < k; i++) sum += need(a + i); return (W - 4) / (sum + 28); };
+    const full = n === want; z = fit(n); while (n > 1 && z < (set.perRow ? .45 : READABLE)) z = fit(--n);
+    if (!full && rows.length && rows[rows.length-1].n >= n) z = Math.min(z, rows[rows.length-1].z); // a short last row keeps the size of the one before
+    rows.push({a, b:a + n - 1, n, z:Math.min(most, z), short:!full && n < want}); a += n;
+  }
+  // Neighbouring rows of much the same size are drawn together, all at the smallest of them.
+  const out = []; for (const r of rows) { const g = out[out.length-1]; if (g && g.n === r.n && !g.short && r.b - g.a < 12 && Math.min(g.z, r.z) / Math.max(g.big, r.z) > .82) { g.b = r.b; g.z = Math.min(g.z, r.z); g.big = Math.max(g.big, r.z); } else if (g && r.short && r.n < g.n && !g.short && r.b - g.a < 12 && r.z >= g.z) { g.b = r.b; g.short = true; } else out.push({...r, big:r.z}); }
+  return out;
+}
 let drawKey = '', drawing = Promise.resolve();
 async function draw() { const k = drawing.then(() => drawNow()); drawing = k.catch(e => { console.error(e); }); return k; }
 async function drawNow() {
-  if (!S) return; let mode = layoutMode(); const sheet = $('#sheet'), paper = $('#paper'), st = $('#stage'), W = st.clientWidth, H = st.clientHeight;
-  const key = [S.rec.id, S.from, S.to, mode, W, mode === 'line' ? H : 0, set.size].join(); if (key === drawKey && sheet.firstChild) return; drawKey = key;
-  sheet.innerHTML = ''; S.map = new Map(); S.chunks = []; const o = S.osmd, host = $('#osmd-host'), sz = +set.size;
-  const zoomLine = E.clamp(H / 400, .62, 1.05) * sz; let zoom = mode === 'line' ? zoomLine : (W > 900 ? .95 : W > 700 ? .85 : .74) * sz;
-  const size = mode === 'line' ? 8 : 12, S0 = S;
-  for (let a = S.from; a <= S.to; a += size) {
-    let b = Math.min(S.to, a + size - 1); if (S.to - b < 3 && S.to - a < size + 3) b = S.to;
-    if (S.to - S.from >= size && a > S.from) { say(`Setting out bar ${label(a)} of ${label(S.to)}…`); await wait(0); if (S !== S0 || drawKey !== key) return; }
-    const c = document.createElement('div'); c.className = 'chunk'; sheet.appendChild(c); const ch = {el:c, a, b, zoom}; S.chunks.push(ch);
-    render(o, host, ch, mode, W, zoom);
-    // A bar packed with small notes can need more width than a narrow page has: shrink it, or fall back to one line.
-    if (mode === 'page') {
-      const need = Math.max(...o.GraphicSheet.MeasureList.slice(a, b + 1).map(m => m[0] ? m[0].minimumStaffEntriesWidth + (m[0].beginInstructionsWidth || 0) + 14 : 0)) * 10 * zoom;
-      if (need > W - 16) { const z2 = zoom * (W - 16) / need; if (z2 >= .5) { ch.svg && ch.svg.remove(); render(o, host, ch, mode, W, ch.zoom = z2 * .97); } else { mode = 'line'; sheet.innerHTML = ''; S.map = new Map(); S.chunks = []; zoom = zoomLine; a = S.from - size; paper.className = 'line'; S.mode = 'line'; continue; } }
-    }
-    a = b - size + 1;
+  if (!S) return; const mode = layoutMode(), sheet = $('#sheet'), paper = $('#paper'), st = $('#stage'), W = st.clientWidth, H = st.clientHeight, want = perRow(), most = largest();
+  const key = [S.rec.id, S.from, S.to, mode, W, mode === 'line' ? H + '|' + set.size : want + '|' + most].join(); if (key === drawKey && sheet.firstChild) return; drawKey = key;
+  sheet.innerHTML = ''; S.map = new Map(); S.chunks = []; const o = S.osmd, host = $('#osmd-host'), S0 = S, plan = [];
+  if (mode === 'line') { const zoom = E.clamp(H / 400, .62, 1.05) * +set.size; for (let a = S.from; a <= S.to;) { let b = Math.min(S.to, a + 7); if (S.to - b < 3) b = S.to; plan.push({a, b, z:zoom}); a = b + 1; } }
+  else { if (!S.sized) { render(o, host, {el:document.createElement('div'), a:S.from, b:S.from, dry:true}, 'line', W, 1); S.sized = true; } plan.push(...planRows(W, want, most)); }
+  for (const p of plan) {
+    if (p !== plan[0]) { if (plan.length > 2) say(`Setting out bar ${label(p.a)} of ${label(S.to)}…`); await wait(0); if (S !== S0 || drawKey !== key) return; }
+    const c = document.createElement('div'); c.className = 'chunk'; sheet.appendChild(c); const ch = {el:c, a:p.a, b:p.b, n:p.n, zoom:p.z, short:p.short}; S.chunks.push(ch);
+    for (let t = 0; t < 5; t++) { render(o, host, ch, mode, W, ch.zoom); if (mode === 'line' || rowsRight(ch, W)) break; ch.zoom *= .93; } // the estimate can be a little off
   }
   paper.className = mode; S.mode = mode; paper.scrollLeft = 0; paper.scrollTop = 0;
   for (const ch of S.chunks) locate(ch);
-  S.times = null; S.overlaySteps = null; dimHands();
+  S.times = null; S.overlaySteps = null; S.at = null; dimHands();
 }
+/* The rows came out with the number of bars asked for, inside the page. */
+function rowsRight(ch, W) { const p = S.osmd.GraphicSheet.MusicPages[0], sys = p ? p.MusicSystems : []; const want = Math.ceil((ch.b - ch.a + 1) / ch.n); ch.rows = sys.length; return sys.length === want && ch.lines.every(l => l.getBBox().width * ch.zoom <= W + 2); }
 function render(o, host, ch, mode, W, zoom) {
   host.style.width = (mode === 'line' ? 4000 : W) + 'px'; host.innerHTML = '';
-  const f = S.score.firstNo; const R = o.EngravingRules; R.RenderSingleHorizontalStaffline = mode === 'line'; R.PageTopMargin = mode === 'line' ? 1.5 : 1; R.PageBottomMargin = 1; R.PageLeftMargin = 1.6; R.PageRightMargin = 1;
+  const f = S.score.firstNo; const R = o.EngravingRules; R.RenderSingleHorizontalStaffline = mode === 'line'; R.PageTopMargin = mode === 'line' ? 1.5 : 1; R.PageBottomMargin = mode === 'line' ? 1 : 2; R.PageLeftMargin = 1.6; R.PageRightMargin = 1; R.RenderXMeasuresPerLineAkaSystem = mode === 'line' ? 0 : ch.n; R.StretchLastSystemLine = mode !== 'line' && !ch.short;
   o.setOptions({drawFromMeasureNumber:ch.a + f, drawUpToMeasureNumber:ch.b + f, renderSingleHorizontalStaffline:mode === 'line'});
   o.zoom = zoom; o.render();
   // The library empties its last drawing before making the next one. Each stretch of bars stays on the page, so take the drawing off its list.
-  o.drawer.Backends.length = 0;
+  o.drawer.Backends.length = 0; if (ch.dry) { host.innerHTML = ''; return; }
   const svg = host.querySelector('svg'); ch.svg = svg; ch.el.innerHTML = ''; ch.el.appendChild(svg);
   ch.refs = []; const ML = o.GraphicSheet.MeasureList;
   for (let m = ch.a; m <= ch.b; m++) (ML[m] || []).forEach((gm, si) => { if (!gm) return; for (const se of gm.staffEntries) for (const ve of se.graphicalVoiceEntries) for (const n of ve.notes) {
@@ -339,10 +355,17 @@ function cursorAt(q, jump) {
   cur.style.left = (p.x - 10) + 'px'; cur.style.top = (s.top - 6) + 'px'; cur.style.height = (s.bot - s.top + 12) + 'px';
   const paper = $('#paper');
   if (S.mode === 'line') { const x = p.ch.el.offsetLeft + p.x, v = paper.clientWidth, off = x - paper.scrollLeft; if (off > v * .72 || off < 30) glide(paper, 'scrollLeft', x < v * .72 ? 0 : x - v * .24); }
-  else { const y0 = p.ch.el.offsetTop + s.top, y1 = p.ch.el.offsetTop + s.bot, v = paper.clientHeight; if (y0 < paper.scrollTop + 4 || y1 > paper.scrollTop + v - 4) glide(paper, 'scrollTop', y0 - Math.max(14, (v - (y1 - y0)) * .2)); }
+  else follow(p, s, paper, jump);
+}
+/* Keep the row being played in view with the next one under it. When only one row fits, turn to the next a little early. */
+function follow(p, s, paper, jump) {
+  const top = (c, y) => c.offsetTop + y.top - 14, end = (c, y) => c.offsetTop + y.bot + 12, v = paper.clientHeight, ci = S.chunks.indexOf(p.ch), nc = p.ch.systems[p.sys + 1] ? p.ch : S.chunks[ci + 1], ns = nc && (nc === p.ch ? nc.systems[p.sys + 1] : nc.systems[0]), id = ci + ':' + p.sys, fresh = S.at !== id; S.at = id;
+  const y0 = top(p.ch.el, s), y1 = end(p.ch.el, s), want = gl && gl.k === 'scrollTop' ? gl.to : paper.scrollTop, both = ns && end(nc.el, ns) - y0 <= v + 20;
+  if (ns && !both && run && p.x > s.l + (s.r - s.l) * .8) { glide(paper, 'scrollTop', Math.min(top(nc.el, ns), Math.max(y0, end(nc.el, ns) - v))); return; }
+  if (y0 < want - 2 || (y1 > want + v + 2 && y1 - y0 <= v) || y0 >= want + v || (fresh && ns && end(nc.el, ns) > want + v + 2)) glide(paper, 'scrollTop', y0);
 }
 let gl = null; const calm = matchMedia('(prefers-reduced-motion:reduce)');
-function glide(el, k, to) { to = Math.max(0, Math.min(to, k === 'scrollLeft' ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight)); if (gl && gl.to === to) return; if (calm.matches) { el[k] = to; return; } const from = el[k], t0 = now(), me = gl = {to}; const f = () => { if (gl !== me) return; const u = E.clamp((now() - t0) / 260, 0, 1); el[k] = from + (to - from) * (1 - (1 - u) ** 3); if (u < 1) requestAnimationFrame(f); else gl = null; }; requestAnimationFrame(f); }
+function glide(el, k, to) { to = Math.max(0, Math.min(to, k === 'scrollLeft' ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight)); if (gl && gl.to === to) return; if (calm.matches) { el[k] = to; return; } const from = el[k], t0 = now(), me = gl = {to, k}; const f = () => { if (gl !== me) return; const u = E.clamp((now() - t0) / 260, 0, 1); el[k] = from + (to - from) * (1 - (1 - u) ** 3); if (u < 1) requestAnimationFrame(f); else gl = null; }; requestAnimationFrame(f); }
 function mark(ch, x, y, cls, text) { const d = document.createElement('div'); d.className = 'mk ' + cls; d.textContent = text; d.style.left = x + 'px'; d.style.top = y + 'px'; ch.marks.appendChild(d); return d; }
 
 /* ================= on-screen keys ================= */
@@ -360,6 +383,9 @@ const flash = (m, c, ms) => { const k = keyEls[m]; if (!k) return; k.classList.r
 const touching = {};
 function keyDown(e) { const k = document.elementFromPoint(e.clientX, e.clientY); const el = k && k.closest && k.closest('.k'); if (!el) return; e.preventDefault(); Sound.start(); const m = +el.dataset.m, r = el.getBoundingClientRect(), v = Math.round(38 + 62 * E.clamp((e.clientY - r.top) / r.height, 0, 1)); keyUp(e); touching[e.pointerId] = {m, h:Sound.ctx && Sound.note(m, v, Sound.ctx.currentTime)}; noteOn(m, v, now(), 'touch'); }
 function keyUp(e) { const t = touching[e.pointerId]; if (!t) return; delete touching[e.pointerId]; if (t.h) t.h.end(Sound.ctx.currentTime); noteOff(t.m); }
+
+/* More room for the notes: while playing on a short screen the headings step aside, and with a real piano the drawn keys shrink. */
+function room() { const p = $('#practice'); p.classList.toggle('playing', !!run); p.classList.toggle('real', Midi.state === 'on'); p.classList.toggle('nokeys', !set.keys); }
 
 /* ================= key presses arrive here, from the piano or the screen ================= */
 function noteOn(m, vel, t, src) {
@@ -531,8 +557,10 @@ function settingsPanel() {
    <div class="row"><div>Play the other hand<small>When you play one hand in time</small></div>${seg('other', [[false, 'Off'], [true, 'On']], set.other)}</div>
    <div class="row"><div>Show the next keys</div>${seg('hints', [['always', 'Always'], ['slip', 'If stuck'], ['never', 'Never']], set.hints)}</div>
    <div class="row"><div>Grading</div>${seg('strict', [['relaxed', 'Relaxed'], ['normal', 'Normal'], ['strict', 'Strict']], set.strict)}</div>
-   <div class="row"><div>Notation</div>${seg('layout', [['auto', 'Auto'], ['line', 'One line'], ['page', 'Page']], set.layout)}</div>
-   <div class="row"><div>Notation size</div>${seg('size', [['0.8', 'Small'], ['1', 'Medium'], ['1.25', 'Large']], set.size)}</div>
+   <div class="row"><div>Bars in a row<small>Fewer bars, larger notes</small></div>${seg('perRow', [1, 2, 3, 4, 5, 6].map(x => [x, x]), set.layout === 'line' ? '' : perRow())}</div>
+   <div class="row"><div>Notation</div>${seg('layout', [['auto', 'Rows'], ['line', 'One long line']], set.layout)}</div>
+   ${set.layout === 'line' ? `<div class="row"><div>Line size</div>${seg('size', [['0.8', 'Small'], ['1', 'Medium'], ['1.25', 'Large']], set.size)}</div>` : ''}
+   <div class="row"><div>On-screen keys</div>${seg('keys', [[true, 'Show'], [false, 'Hide']], set.keys)}</div>
    <div class="row"><div>Play examples through<small>${t ? 'Your piano can play them itself' : 'This device is used until your piano is heard'}</small></div>${seg('soundOut', [['phone', 'This device'], ['piano', 'Piano']], set.soundOut)}</div>
    <h4>Match it to your piano</h4>
    <div class="row"><div>Click delay<small>${set.latency === null ? 'Not measured yet' : Math.round(set.latency) + ' ms'}</small></div><button class="btn" data-act="cal-time">Measure</button></div>
@@ -621,7 +649,7 @@ document.addEventListener('click', async e => {
     else if (d.del) { if (b.classList.contains('sure')) { await Store.del('scores', d.del); await Store.del('progress', d.del); showLibrary(); } else { b.classList.add('sure'); b.style.color = 'var(--bad)'; toast('Tap the bin again to remove this score and its progress.'); setTimeout(() => { b.classList.remove('sure'); b.style.color = ''; }, 3500); } }
     else if (d.stage) { if (d.stage === 'listen' && S.stage === 'listen' && !run) startListen(); else setStage(d.stage); } else if (d.pass) await goPassage(+d.pass); else if (d.bar) pickBar(+d.bar); else if (d.range) { const [f, t] = d.range.split('-').map(Number); await setRange(f, t); }
     else if (d.split) $('#plist').value = E.autoPassages(S.score, +d.split).map(p => p[0] === p[1] ? label(p[0]) : `${label(p[0])}-${label(p[1])}`).join(', '); else if (d.tempo) setTempo(+d.tempo);
-    else if (d.set) { let v = d.v === 'true' ? true : d.v === 'false' ? false : d.v; if (d.set === 'hand') { S.hand = v; if (S.stage !== 'listen') S.stage = 'T'; } else { set[d.set] = v; saveSet(); } b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (d.set === 'layout' || d.set === 'size') await draw(); halt(); const k = panelKind; ready(); panelKind = k; }
+    else if (d.set) { let v = d.v === 'true' ? true : d.v === 'false' ? false : d.v; if (d.set === 'hand') { S.hand = v; if (S.stage !== 'listen') S.stage = 'T'; } else { set[d.set] = v; saveSet(); } b.parentNode.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x === b)); if (d.set === 'perRow') set.layout = 'auto'; if (d.set === 'perRow' || d.set === 'layout') settingsPanel(); if (['perRow', 'layout', 'size'].includes(d.set)) { saveSet(); await draw(); } room(); halt(); const k = panelKind; ready(); panelKind = k; }
   } catch (err) { console.error(err); toast(err.message || 'Something went wrong. Try again.'); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'cvol') { set.clickVol = +e.target.value; saveSet(); } if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });
