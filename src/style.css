@@ -160,3 +160,9 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
 .map button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;line-height:1.1}
 .legend.lvs{margin-top:-4px}.legend .steps{margin-right:6px;color:var(--ink)}.legend .steps i{width:4px;margin:0;border-radius:1px;background:currentColor;vertical-align:0}
 .plist button.p .pn{flex:1}.plist .pl{flex:0 0 88px;display:flex;align-items:center;gap:7px;font-size:14px;font-weight:400;color:var(--soft)}.plist .pl .steps{color:var(--ink)}
+#t-follow{flex:none;margin:0 8px 0 2px;padding:0 12px;min-height:40px;height:40px}.passage #where{min-width:0}
+#fbar{flex:none;display:flex;align-items:center;gap:12px;padding:8px 12px calc(8px + env(safe-area-inset-bottom)) 16px}#fbar[hidden]{display:none}#fsay{flex:1;margin:0;color:var(--soft);font-size:15px}#fsay b{color:var(--ink);font-size:17px;margin-right:8px;font-variant-numeric:tabular-nums}#fbar .btn{min-height:44px;padding:0 20px}
+#hear{display:flex;align-items:flex-end;gap:3px;height:20px}#hear i{width:5px;border-radius:2px;background:var(--line)}#hear i:nth-child(1){height:6px}#hear i:nth-child(2){height:11px}#hear i:nth-child(3){height:15px}#hear i:nth-child(4){height:20px}#hear i.y{background:var(--good)}
+.fbox{position:absolute;border-radius:6px;background:var(--good);opacity:.16;transition:left .15s,width .15s}
+#practice.following .top,#practice.following .passage,#practice.following #say,#practice.following #deck,#practice.following #keys-wrap{display:none}#practice.following #stage{padding-top:env(safe-area-inset-top)}
+#where b{white-space:nowrap}#where span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}@media (max-width:660px){#where.own span{display:none}}

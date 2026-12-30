@@ -9,6 +9,8 @@ A new score is split into passages at its phrases: section lines, changes of key
 
 Each bar on the map is rated easy, medium or hard from the notes at the written tempo: how fast they come, jumps, wide or thick chords, a held line under a moving one, ornaments, and how the hands fit together. It's a guide worked out from the score, not a published grade.
 
+**Follow** shows the whole piece as sheet music that keeps up with the player: it waits when they stop and goes back when they start a bar again. It listens through the microphone, or follows the keys of a connected MIDI piano. `src/follow.js` turns the sound into 80 semitone strengths 25 times a second and tracks the most likely place in the score. Nothing is recorded or sent anywhere. On computer-played practice sessions it was tuned without, it showed the right bar or the one beside it 97% of the time. `test/follow/` makes and scores such sessions (needs fluidsynth and ffmpeg).
+
 `index.html` is the whole app in one file. Scores and progress stay in the browser that opened it.
 
 - **iPhone and iPad:** open it in a browser app with Web MIDI, such as MIDIWeb Browser. Safari and Chrome there have no Web MIDI.

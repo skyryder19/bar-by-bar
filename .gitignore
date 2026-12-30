@@ -5,3 +5,4 @@ scores/
 *.mxl
 test/*.json
 dist*/
+recordings/

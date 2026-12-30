@@ -1,0 +1,5 @@
+// Writes the notes and timing of scores/<name>.xml to recordings/<key>.json, for make.py to play.
+import {launch} from '../lib.mjs'; import fs from 'fs';
+const S=process.env.SCORES||'scores/',D=process.env.FOLLOW||'recordings/',L={int:'Interstellar',cho:'Chopin-Nocturne-C-sharp-minor',joplin:'joplin_maple_leaf_rag',moz:'mozart_k545_movement1_exposition',clara:'schumann_clara_polonaise_op1n1'}; fs.mkdirSync(D,{recursive:true}); const b=await launch(),pg=await b.newPage(); await pg.addScriptTag({path:'src/engine.js'});
+for(const k in L){ if(!fs.existsSync(S+L[k]+'.xml')) continue; const o=await pg.evaluate(x=>{ const s=Engine.parseScore(x); return {total:s.totalQ,measures:s.measures.map(m=>({i:m.i,start:m.start,len:m.len,label:m.label})),notes:s.notes.map(n=>({q:n.q,end:n.end,midi:n.midi,m:n.m,grace:!!n.grace,trill:n.trill||'',free:!!n.free,level:n.level,hand:n.hand})),sec:Array.from({length:Math.ceil(s.totalQ*4)+2},(_,i)=>s.secAt(i/4))}; },fs.readFileSync(S+L[k]+'.xml','utf8')); fs.writeFileSync(D+k+'.json',JSON.stringify(o)); }
+await b.close();

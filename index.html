@@ -171,6 +171,12 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
 .map button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;line-height:1.1}
 .legend.lvs{margin-top:-4px}.legend .steps{margin-right:6px;color:var(--ink)}.legend .steps i{width:4px;margin:0;border-radius:1px;background:currentColor;vertical-align:0}
 .plist button.p .pn{flex:1}.plist .pl{flex:0 0 88px;display:flex;align-items:center;gap:7px;font-size:14px;font-weight:400;color:var(--soft)}.plist .pl .steps{color:var(--ink)}
+#t-follow{flex:none;margin:0 8px 0 2px;padding:0 12px;min-height:40px;height:40px}.passage #where{min-width:0}
+#fbar{flex:none;display:flex;align-items:center;gap:12px;padding:8px 12px calc(8px + env(safe-area-inset-bottom)) 16px}#fbar[hidden]{display:none}#fsay{flex:1;margin:0;color:var(--soft);font-size:15px}#fsay b{color:var(--ink);font-size:17px;margin-right:8px;font-variant-numeric:tabular-nums}#fbar .btn{min-height:44px;padding:0 20px}
+#hear{display:flex;align-items:flex-end;gap:3px;height:20px}#hear i{width:5px;border-radius:2px;background:var(--line)}#hear i:nth-child(1){height:6px}#hear i:nth-child(2){height:11px}#hear i:nth-child(3){height:15px}#hear i:nth-child(4){height:20px}#hear i.y{background:var(--good)}
+.fbox{position:absolute;border-radius:6px;background:var(--good);opacity:.16;transition:left .15s,width .15s}
+#practice.following .top,#practice.following .passage,#practice.following #say,#practice.following #deck,#practice.following #keys-wrap{display:none}#practice.following #stage{padding-top:env(safe-area-inset-top)}
+#where b{white-space:nowrap}#where span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}@media (max-width:660px){#where.own span{display:none}}
 </style>
 </head>
 <body>
@@ -199,11 +205,13 @@ details{border-top:1px solid var(--line);padding:12px 0}summary{cursor:pointer;f
       <button class="icon" data-act="prev" aria-label="Previous passage"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button>
       <button id="where" data-act="map"><b></b><span></span></button>
       <button class="icon" data-act="next" aria-label="Next passage"><svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg></button>
+      <button class="toggle" id="t-follow" data-act="follow">Follow</button>
     </nav>
     <div id="stage">
       <div id="paper"><div id="sheet"></div></div>
       <div id="count" hidden></div>
     </div>
+    <div id="fbar" hidden><span id="hear" aria-hidden="true"><i></i><i></i><i></i><i></i></span><p id="fsay" role="status"></p><button class="btn" data-act="unfollow">Stop</button></div>
     <p id="say" role="status" aria-live="polite"></p>
     <div id="deck">
       <ol id="path"></ol>
@@ -861,6 +869,103 @@ return {parseScore, readScoreFile, slice, stepsOf, Learner, Follower, grade, per
 })();
 if (typeof module !== 'undefined') module.exports = Engine;
 
+/* Follow along: works out where in the score someone is playing, from the sound of a piano or from MIDI notes.
+   It waits when they stop and goes back when they do. No sound is kept: each moment is turned into 84 numbers and dropped. */
+const Follow = (() => {
+'use strict';
+const LO = 33, N = 80, HOP = .04, EPS = 1e-12; // A1 to E8 in semitones, 25 looks a second
+
+/* The strength of each semitone in the last sixth of a second. */
+class Listener {
+  constructor(rate) {
+    this.rate = rate; this.dec = rate > 30000 ? 2 : 1; const sr = this.sr = rate / this.dec; this.n = 4096; this.need = this.n * this.dec + 8;
+    const n = this.n; this.win = Float32Array.from({length:n}, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * (i + .5) / n)); this.re = new Float32Array(n); this.im = new Float32Array(n);
+    this.cos = Float32Array.from({length:n / 2}, (_, i) => Math.cos(2 * Math.PI * i / n)); this.sin = Float32Array.from({length:n / 2}, (_, i) => -Math.sin(2 * Math.PI * i / n));
+    this.bands = Array.from({length:N}, (_, b) => { const f = 440 * 2 ** ((LO + b - 69) / 12), a = f * 2 ** (-.5 / 12) * n / sr, z = f * 2 ** (.5 / 12) * n / sr, lo = Math.max(1, Math.floor(a)), hi = Math.min(n / 2 - 1, Math.ceil(z)), w = []; for (let k = lo; k <= hi; k++) w.push(Math.max(0, Math.min(1, 1 - (Math.max(a - k, k - z, 0))))); return {lo, w}; });
+    this.floor = null; this.peak = 0; this.prev = []; this.fl = 0;
+  }
+  fft() {
+    const n = this.n, re = this.re, im = this.im; for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let len = 2; len <= n; len <<= 1) { const h = len >> 1, st = n / len; for (let i = 0; i < n; i += len) for (let k = 0; k < h; k++) { const c = this.cos[k * st], s = this.sin[k * st], x = re[i+k+h] * c - im[i+k+h] * s, y = re[i+k+h] * s + im[i+k+h] * c; re[i+k+h] = re[i+k] - x; im[i+k+h] = im[i+k] - y; re[i+k] += x; im[i+k] += y; } }
+  }
+  /* x: at least `need` samples, the newest last. */
+  look(x) {
+    const n = this.n, d = this.dec, o = x.length - n * d, re = this.re, im = this.im; for (let i = 0; i < n; i++) { const k = o + i * d; re[i] = (d === 2 ? .25 * (x[k-1] || 0) + .5 * x[k] + .25 * (x[k+1] || 0) : x[k]) * this.win[i]; im[i] = 0; } this.fft();
+    const m = new Float32Array(N); let tot = 0; for (let b = 0; b < N; b++) { const {lo, w} = this.bands[b]; let e = 0; for (let i = 0; i < w.length; i++) { const k = lo + i; e += w[i] * (re[k] * re[k] + im[k] * im[k]); } m[b] = Math.sqrt(e); }
+    // steady noise in each band is learned and taken off, and loudness is measured against the loudest of the last while
+    if (!this.floor) this.floor = Float32Array.from(m); for (let b = 0; b < N; b++) { this.floor[b] = m[b] < this.floor[b] ? this.floor[b] * .8 + m[b] * .2 : this.floor[b] * 1.004 + 1e-7; m[b] = Math.max(0, m[b] - 1.8 * this.floor[b]); tot = Math.max(tot, m[b]); }
+    this.peak = Math.max(tot, this.peak * .9985, .08); const L = new Float32Array(N); for (let b = 0; b < N; b++) L[b] = Math.log1p(60 * m[b] / this.peak); this.prev.push(L); if (this.prev.length > 4) this.prev.shift();
+    const P = this.prev[Math.max(0, this.prev.length - 3)], D = new Float32Array(N); let f = 0; for (let b = 0; b < N; b++) { const v = L[b] - P[b]; if (v > .15) { D[b] = v; f += v; } }
+    this.fl = Math.max(f, this.fl * .997, 3); return {L, D, flux:f / this.fl, level:tot / this.peak};
+  }
+}
+
+/* One key as the semitones it sounds in: its overtones, spread a little for the low strings. */
+const add = (v, midi, a) => { for (let h = 1; h <= 9; h++) { const x = midi + 12 * Math.log2(h) - LO, b = Math.round(x), g = a * .78 ** (h - 1); if (b >= 0 && b < N) v[b] += g; if (midi + 12 * Math.log2(h) < 57) { if (b > 0 && b <= N) v[b-1] += g * .5; if (b >= -1 && b < N - 1) v[b+1] += g * .5; } } };
+/* The same picture made from key presses, so a plugged-in piano is followed the same way, without the microphone. */
+class Keys {
+  constructor() { this.on = []; this.t = 0; }
+  press(midi) { this.on.push({midi, t:this.t, fresh:true}); }
+  look() { this.t += HOP; const L = new Float32Array(N), D = new Float32Array(N); let hit = 0; this.on = this.on.filter(k => this.t - k.t < 3); for (const k of this.on) { add(L, k.midi, Math.exp(-(this.t - k.t) / 1.2)); if (k.fresh) { hit = 1; add(D, k.midi, 1); k.fresh = false; } }
+    for (let b = 0; b < N; b++) { L[b] = Math.log1p(4 * L[b]); D[b] = Math.log1p(4 * D[b]); } return {L, D, flux:hit ? .6 : 0, keys:true, level:this.on.length ? 1 : 0}; }
+}
+
+/* The score as a line of moments, each with the notes that start there and the notes still sounding. */
+function moments(score) {
+  const by = new Map(); for (const n of score.notes) { if (n.grace) continue; const k = Math.round(n.q * 48); if (!by.has(k)) by.set(k, []); by.get(k).push(n); }
+  const ks = [...by.keys()].sort((a, b) => a - b), ev = ks.map(k => { const ns = by.get(k); return {q:k / 48, m:Math.min(...ns.map(n => n.m)), ns, set:new Set(ns.map(n => n.midi))}; });
+  let first = -1; ev.forEach((e, i) => { e.sec = score.secAt(e.q); e.bar = e.m !== first; first = e.m; e.dur = Math.max(.05, (i + 1 < ev.length ? score.secAt(ev[i+1] ? ks[i+1] / 48 : e.q) : score.secAt(score.totalQ)) - e.sec); });
+  const unit = v => { let s = 0; for (let b = 0; b < N; b++) { v[b] = Math.log1p(4 * v[b]); s += v[b] * v[b]; } s = Math.sqrt(s) || 1; for (let b = 0; b < N; b++) v[b] /= s; return v; };
+  ev.forEach((e, i) => { const on = new Float32Array(N), all = new Float32Array(N); for (const n of e.ns) { add(on, n.midi, 1); add(all, n.midi, 1); if (n.trill) { add(on, n.midi + 2, .4); add(all, n.midi + 2, .7); } }
+    for (let j = i - 1; j >= 0 && e.sec - ev[j].sec < 3 && i - j < 24; j--) for (const n of ev[j].ns) { const age = e.sec - ev[j].sec, held = n.end > e.q + .02; if (held) add(all, n.midi, .75 * Math.exp(-age / 3)); else if (ev[j].m === e.m) add(all, n.midi, .35 * Math.exp(-age / 1.2)); } // the pedal often carries notes to the end of the bar
+    e.roll = e.ns.some(n => n.trill) || e.ns.some(n => n.free); e.on = unit(on); e.all = unit(all); });
+  return ev;
+}
+
+/* Chosen by trying many settings on 15 played practice sessions, then checked on six others. */
+const T = {kA:16.2, kS:1.18, onA:.162, onS:6.16, jump:.0009, jumpStill:.05, skip:.036, hz:.25, noA:.004, mid:.25, far:.004, near:1.5, fwd:.36, st:.002};
+/* The tracker keeps a chance for every moment in the score: just struck, or sounding on. A strike moves it forward, skips or goes back;
+   without one it stays where it is, however long the pause. */
+class Tracker {
+  constructor(score, at = 0) {
+    this.score = score; this.ev = moments(score); const n = this.n = this.ev.length; this.A = new Float64Array(n); this.S = new Float64Array(n); this.age = new Float64Array(n); this.P = new Float64Array(n); this.nb = score.measures.length;
+    this.pace = 1.15; this.t = 0; this.quiet = 0; this.log = []; this.place(at);
+  }
+  /* Put it at a bar, the tapped one or where the passage starts, to wait there for the first strike. */
+  place(bar) { let i = this.ev.findIndex(e => e.m >= bar); if (i < 0) i = this.n - 1; this.A.fill(0); this.S.fill(0); this.age.fill(9); this.start = 1; this.bar = this.ev[i].m; this.best = i; this.sure = 1; this.log = []; this.hold = 0; this.want = -1; return this.bar; }
+  reach(i) { // how likely a fresh start here is: bar lines near the last place come first
+    const e = this.ev[i], d = e.m - this.bar, near = d === 0 || d === -1 ? T.near : d < 0 ? (d >= -4 ? 1 : d >= -12 ? T.mid : T.far) : d <= 2 ? T.fwd : d <= 8 ? T.fwd * .2 : T.far * .5; if (e.bar) return near; return d < -12 || d > 8 ? 0 : near * (Math.abs(e.q - Math.round(e.q)) < .01 ? .12 : .03);
+  }
+  sound(f) {
+    this.t += HOP; const n = this.n, ev = this.ev, A = this.A, S = this.S, P = this.P, age = this.age; this.quiet = f.flux > T.onA * .6 ? 0 : this.quiet + HOP;
+    const o = 1 / (1 + Math.exp(-(f.flux - T.onA) * T.onS * 2)), on = Math.min(.985, Math.max(.01, o)); let nl = 0, nd = 0; for (let b = 0; b < N; b++) { nl += f.L[b] * f.L[b]; nd += f.D[b] * f.D[b]; } nl = Math.sqrt(nl); nd = Math.sqrt(nd);
+    if (nl < 1e-3 || (this.start && on < .5)) return this.show(); // silence says nothing, so stay
+    const J = (this.start ? T.st : this.quiet > .6 ? T.jumpStill : T.jump), nA = new Float64Array(n), nS = new Float64Array(n); if (!this.R || this.Rb !== this.bar) { this.R = Float64Array.from(ev, (_, i) => this.reach(i)); const s = this.R.reduce((a, b) => a + b, 0); this.R = this.R.map(x => x / s); this.Rb = this.bar; }
+    let sum = 0; for (let i = 0; i < n; i++) sum += A[i] + S[i]; sum = sum || 1; const loud = Math.min(1, nl / 4);
+    for (let i = 0; i < n; i++) {
+      const go = j => { if (j < 0) return 0; const x = age[j] / (ev[j].dur * this.pace); return T.hz * (x > .55 ? 1 : x > .3 ? .35 : .04); };
+      let a = (i ? (S[i-1] + A[i-1] * .5) * go(i - 1) : 0) + (i > 1 ? S[i-2] * go(i - 2) * T.skip : 0) + (i > 2 ? S[i-3] * go(i - 3) * T.skip * .4 : 0) + A[i] * .25 + (f.keys ? S[i] * (ev[i].roll ? .3 : .02) : 0) + sum * J * this.R[i]; if (this.start && i === this.best) a += .3 * sum + 1e-3;
+      const s = A[i] * .75 + S[i] * (1 - go(i) * .5) + (i ? S[i-1] * go(i - 1) * T.noA : 0);
+      if (a < sum * 1e-9 && s < sum * 1e-10) { nA[i] = nS[i] = 0; P[i] = 9; continue; } let ca = 0, cs = 0; const p = ev[i].on, q = ev[i].all; if (on > .02) for (let b = 0; b < N; b++) ca += p[b] * f.D[b]; for (let b = 0; b < N; b++) cs += q[b] * f.L[b]; ca = nd ? ca / nd : 0; cs = nl ? cs / nl : 0;
+      nA[i] = a * on * Math.exp(T.kA * (ca - .55)) * Math.exp(T.kS * loud * (cs - .6)); nS[i] = s * (1 - on) * Math.exp(T.kS * loud * (cs - .6));
+      P[i] = A[i] + S[i] > 0 ? (A[i] * .75 * 0 + S[i] * (1 - go(i) * .5) * (age[i] + HOP) + A[i] * .75 * (HOP)) / Math.max(EPS, s) : 0;
+    }
+    let z = 0; for (let i = 0; i < n; i++) z += nA[i] + nS[i]; if (!(z > 0)) return this.show(); let top = 0; for (let i = 0; i < n; i++) { A[i] = nA[i] / z; S[i] = nS[i] / z; if (A[i] + S[i] < 1e-15) { A[i] = 0; S[i] = Math.max(0, S[i]); } age[i] = P[i]; if (A[i] > top) top = A[i]; }
+    if (this.start && on > .5) this.start = 0; return this.show();
+  }
+  /* Decide what to show: forward to the next bar at once, anything else only when it's clear. */
+  show() {
+    const pb = new Float64Array(this.nb); let bi = 0, bv = 0; for (let i = 0; i < this.n; i++) { const v = this.A[i] + this.S[i]; pb[this.ev[i].m] += v; if (v > bv) { bv = v; bi = i; } } if (!(bv > 0)) return {bar:this.bar, i:this.best, sure:0};
+    let mb = 0; for (let m = 1; m < this.nb; m++) if (pb[m] > pb[mb]) mb = m; const d = mb - this.bar; this.sure = pb[mb];
+    if (d !== 0) { const need = d === 1 ? [.5, 1] : d > 1 ? [.8, 4] : [.7, 3]; this.hold = this.want === mb ? this.hold + 1 : 1; this.want = mb; if (pb[mb] > need[0] && this.hold >= need[1]) { this.bar = mb; this.hold = 0; if (d < 0 || d > 1) this.log = []; } } else this.hold = 0;
+    if (this.ev[bi].m === this.bar && bi !== this.best) { this.best = bi; if (this.quiet < .8) { this.log.push([this.t, this.ev[bi].sec]); while (this.log.length > 2 && this.t - this.log[0][0] > 6) this.log.shift(); const a = this.log[0], ds = this.ev[bi].sec - a[1], dt = this.t - a[0]; if (dt > 1.5 && ds > .5) this.pace = this.pace * .8 + .2 * Math.min(3.5, Math.max(.45, dt / ds)); } else this.log = [[this.t, this.ev[bi].sec]]; }
+    return {bar:this.bar, i:this.best, q:this.ev[this.best].q, sure:this.sure};
+  }
+}
+return {Listener, Keys, Tracker, moments, HOP, T};
+})();
+if (typeof module !== 'undefined') module.exports = Follow;
+
 window.__LICENSE="OpenSheetMusicDisplay (BSD-3-Clause)\nCopyright 2019 PhonicScore\n\nRedistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:\n\n1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.\n\n2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.\n\n3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.\n\nTHIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS \"AS IS\" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n\nVex Flow - A JavaScript library for rendering music notation.\nCopyright (c) 2010 Mohit Muthanna Cheppudira\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.\n\nThe MIT License\n===============\n\nCopyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.\n\n\n";</script>
 <script>(() => {
 'use strict';
@@ -883,7 +988,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 16; // shown on the page, so it can be read back
+const VERSION = 17; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -1134,7 +1239,7 @@ const setBpm = v => setTempo(E.clamp(Math.round(v), bpmMin(), bpmMax()) / writte
 const learning = () => S.stage === 'R' || S.stage === 'L' || S.stage === 'B', clickOn = () => learning() ? set.learnClick : set.tempoClick;
 function refresh() {
   if (!S) return; $('#where b').textContent = rangeName(S.from, S.to); $('#where span').textContent = S.custom ? 'your own range' : `${S.pi + 1} of ${S.passages.length}`;
-  const d = passDone(S.from, S.to);
+  $('#where').classList.toggle('own', S.custom); const d = passDone(S.from, S.to);
   $('#path').innerHTML = STAGES.map(([k, n]) => `<li><button data-stage="${k}" class="${d[k] ? 'done' : ''} ${S.stage === k ? 'cur-stage' : ''}" ${stageOn(k) ? '' : 'disabled'} ${S.stage === k ? 'aria-current="step"' : ''} aria-label="${n}${d[k] ? ', done' : ''}">${n}</button></li>`).join('');
   $('#tempo b').textContent = bpm(); $('#tempo span').textContent = 'bpm'; $('#tempo').setAttribute('aria-label', `Speed: ${bpm()} beats a minute, ${pct()}% of the written speed`);
   $('#t-loop').setAttribute('aria-pressed', S.loop); $('#t-click').setAttribute('aria-pressed', clickOn());
@@ -1239,7 +1344,7 @@ function cursorAt(q, jump) {
 function follow(p, s, paper, jump) {
   const top = (c, y) => c.offsetTop + y.top - 14, end = (c, y) => c.offsetTop + y.bot + 12, v = paper.clientHeight, ci = S.chunks.indexOf(p.ch), nc = p.ch.systems[p.sys + 1] ? p.ch : S.chunks[ci + 1], ns = nc && (nc === p.ch ? nc.systems[p.sys + 1] : nc.systems[0]), id = ci + ':' + p.sys, fresh = S.at !== id; S.at = id;
   const y0 = top(p.ch.el, s), y1 = end(p.ch.el, s), want = gl && gl.k === 'scrollTop' ? gl.to : paper.scrollTop, both = ns && end(nc.el, ns) - y0 <= v + 20;
-  if (ns && !both && run && p.x > s.l + (s.r - s.l) * .8) { glide(paper, 'scrollTop', Math.min(top(nc.el, ns), Math.max(y0, end(nc.el, ns) - v))); return; }
+  if (ns && !both && run && p.x > s.l + (s.r - s.l) * (run.kind === 'follow' ? .9 : .8)) { glide(paper, 'scrollTop', Math.min(top(nc.el, ns), Math.max(y0, end(nc.el, ns) - v))); return; }
   if (y0 < want - 2 || (y1 > want + v + 2 && y1 - y0 <= v) || y0 >= want + v || (fresh && ns && end(nc.el, ns) > want + v + 2)) glide(paper, 'scrollTop', y0);
 }
 let gl = null; const calm = matchMedia('(prefers-reduced-motion:reduce)');
@@ -1263,7 +1368,7 @@ function keyDown(e) { const k = document.elementFromPoint(e.clientX, e.clientY);
 function keyUp(e) { const t = touching[e.pointerId]; if (!t) return; delete touching[e.pointerId]; if (t.h) t.h.end(Sound.ctx.currentTime); noteOff(t.m); }
 
 /* More room for the notes: while playing on a short screen the headings step aside, and with a real piano the drawn keys shrink. */
-function room() { const p = $('#practice'); p.classList.toggle('playing', !!run); p.classList.toggle('real', Midi.state === 'on'); p.classList.toggle('nokeys', !set.keys); }
+function room() { const p = $('#practice'); p.classList.toggle('playing', !!run); p.classList.toggle('following', !!run && run.kind === 'follow'); $('#fbar').hidden = !(run && run.kind === 'follow'); p.classList.toggle('real', Midi.state === 'on'); p.classList.toggle('nokeys', !set.keys); }
 
 /* ================= key presses arrive here, from the piano or the screen ================= */
 function noteOn(m, vel, t, src) {
@@ -1271,12 +1376,12 @@ function noteOn(m, vel, t, src) {
   if (panelKind === 'midi') midiPanel(true);
   if (!S) return;
   if (!run) { if ((S.stage === 'R' || S.stage === 'L' || S.stage === 'B') && !S.next && $('#panel').hidden) startLearn(true); else { flash(m, 'ok'); return; } }
-  if (run.kind === 'learn') learnPress(m); else if (run.kind === 'perform') performPress(m, vel, t); else flash(m, 'ok');
+  if (run.kind === 'learn') learnPress(m); else if (run.kind === 'perform') performPress(m, vel, t); else if (run.kind === 'follow') followKey(m); else flash(m, 'ok');
 }
 function noteOff(m) { const k = keyEls[m]; if (k) k.classList.remove('ok', 'no'); }
 
 /* ================= transport ================= */
-function halt() { Metro.stop(); if (!run) return; const r = run; run = null; clearInterval(r.timer); cancelAnimationFrame(r.raf); clearTimeout(r.hint); clearTimeout(r.again); Sound.hush(); Midi.hush(); $('#count').hidden = true; if (r.lock) r.lock.release().catch(() => {}); if (S) refresh(); }
+function halt() { Metro.stop(); if (!run) return; const r = run; run = null; clearInterval(r.timer); cancelAnimationFrame(r.raf); clearTimeout(r.hint); clearTimeout(r.again); Sound.hush(); Midi.hush(); $('#count').hidden = true; if (r.lock) r.lock.release().catch(() => {}); if (r.kind === 'follow') followEnd(r); if (S) refresh(); }
 async function awake(r) { try { r.lock = await navigator.wakeLock.request('screen'); if (run !== r) r.lock.release(); } catch (e) {} }
 /* Sends sound a little ahead of time so a busy screen can't make it stutter. */
 function schedule(r, items, play) { r.i = 0; items.sort((a, b) => a.at - b.at); const f = () => { const h = Sound.ctx.currentTime + .35; while (r.i < items.length && r.c0 + items[r.i].at < h) { play(items[r.i], Math.max(Sound.ctx.currentTime, r.c0 + items[r.i].at)); r.i++; } }; f(); r.timer = setInterval(f, 60); }
@@ -1300,6 +1405,55 @@ function toggleClick() {
 /* The phone took the sound away mid-play: try to get it back, otherwise stop and say so. */
 function soundChanged() { const r = run; if (!r || r.kind === 'learn' || !r.c0 || Sound.ctx.state === 'running') return; Sound.stale = true; Sound.ctx.resume().catch(() => {}); setTimeout(() => { if (run !== r || (Sound.ctx && Sound.ctx.state === 'running')) return; halt(); ready(); say('Your phone paused the sound. Tap ' + (S.stage === 'listen' ? 'Play' : 'Start') + ' to go again.'); }, 700); }
 async function prepare(hand) { Sound.start(); const roots = new Set(); for (const n of S.score.notes) if (n.m >= S.from && n.m <= S.to && !Midi.out()) roots.add(21 + 3 * Math.round((n.midi - 21) / 3)); let k = 0; for (const r of roots) if (!Sound.buf[r]) { Sound.tone(r); if (++k % 3 === 0) await wait(0); } return Sound.alive(); }
+
+/* ================= following along ================= */
+/* The whole piece as sheet music that keeps up with the player, by microphone or from the plugged-in piano. The microphone has a
+   sound connection of its own, apart from the one that plays, and nothing it hears is kept or sent anywhere. */
+async function startFollow() {
+  if (!S || run) { if (run) halt(); if (!S) return; } closePanel(); Metro.stop(); Sound.hush(); const keys = Midi.state === 'on', r = run = {kind:'follow', home:[S.from, S.to, S.stage, S.hand, S.custom, S.pi], level:0}, S0 = S;
+  let ask = null; if (!keys) ask = openMic(r).then(() => null, e => e || new Error('no')); // asked for straight from the tap, as phones require
+  $('#fsay').textContent = keys ? 'Setting out the music…' : 'Waiting for the microphone…'; clearMarks(); if (cur) { cur.remove(); cur = null; } result = null; refresh();
+  if (ask) { const e = await ask; if (run !== r) { closeMic(r); return; } if (e) { halt(); ready(); micPanel(e); return; } }
+  const at = r.home[0]; S.from = 0; S.to = S.score.measures.length - 1; $('#fsay').textContent = 'Setting out the music…'; await wait(30); await draw(); if (run !== r || S !== S0) return;
+  r.src = keys ? new Follow.Keys() : r.ear; r.keys = keys; r.tr = new Follow.Tracker(S.score, at); r.bar = -1; r.now = {bar:at, i:r.tr.best, q:S.score.measures[at].start}; awake(r); followShow(r, true); r.last = now(); r.heard = now(); r.timer = setInterval(() => followTick(r), Follow.HOP * 1000);
+}
+async function openMic(r) {
+  const md = navigator.mediaDevices, AC = window.AudioContext || window.webkitAudioContext; if (!md || !md.getUserMedia || !AC) throw Object.assign(new Error('none'), {name:'NoMicrophone'});
+  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
+  const c = r.mc = new AC(); c.resume().catch(() => {}); r.stream = await md.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); if (run !== r) { closeMic(r); return; }
+  if (c.state !== 'running') await Promise.race([c.resume(), wait(1500)]); const an = r.an = c.createAnalyser(), z = c.createGain(); an.fftSize = 16384; z.gain.value = 0; c.createMediaStreamSource(r.stream).connect(an); an.connect(z); z.connect(c.destination); // turned all the way down: only there to keep it running
+  r.buf = new Float32Array(16384); r.ear = new Follow.Listener(c.sampleRate); r.stream.getAudioTracks().forEach(t => { t.onended = () => { if (run === r) { stopFollow(); toast('The microphone stopped. Tap Follow to go again.', 5000); } }; });
+}
+function closeMic(r) { if (r.stream) r.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); if (r.mc) r.mc.close().catch(() => {}); const had = r.mc; r.stream = r.mc = r.an = null; if (had) { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} Sound.stale = true; } } // the next tap makes a fresh way out for the page's own sound
+function followEnd(r) { closeMic(r); if (r.el) r.el.remove(); if (S && r.home) { [S.from, S.to, S.stage, S.hand, S.custom, S.pi] = r.home; } }
+async function stopFollow() { if (!run || run.kind !== 'follow') return; halt(); $('#sheet').innerHTML = ''; drawKey = ''; await draw(); buildKeys(); refresh(); ready(); }
+/* A look every 40 thousandths of a second. If the phone was busy, the ones it missed are made up from the last third of a second. */
+function followTick(r) {
+  if (run !== r || !r.tr) return; const t = now(); let k = Math.round((t - r.last) / (Follow.HOP * 1000)); if (k < 1) return; r.last += k * Follow.HOP * 1000; if (k > 12) r.last = t; k = Math.min(k, 4); let f = null;
+  if (!r.keys) { if (r.mc.state !== 'running') { if (t - r.heard > 3000 && !r.told) { r.told = true; $('#fsay').textContent = 'The microphone is paused. Tap the page to wake it.'; } return; } r.an.getFloatTimeDomainData(r.buf); }
+  for (let j = k - 1; j >= 0; j--) { if (r.keys) f = r.src.look(); else { const end = r.buf.length - Math.round(j * Follow.HOP * r.ear.rate); f = r.src.look(r.buf.subarray(end - r.ear.need, end)); } r.now = r.tr.sound(f); }
+  r.level = Math.max(f.level > .03 ? Math.min(1, f.level) : 0, r.level * .8); const n = Math.ceil(r.level * 4); if (n !== r.lit) { r.lit = n; document.querySelectorAll('#hear i').forEach((x, i) => x.classList.toggle('y', i < n)); } if (n) { r.heard = t; r.told = false; } followShow(r);
+}
+/* A key on the plugged-in piano: from here on follow that and let the microphone go. */
+function followKey(m) { const r = run; if (!r.tr) return; if (!r.keys) { closeMic(r); r.src = new Follow.Keys(); r.keys = true; r.bar = -1; r.last = now(); } r.src.press(m); }
+/* Where a bar sits: its row, and its left and right edges. */
+function barBox(m) { const M = S.score.measures[m], p = xOf(M.start + .001); if (!p) return null; const s = p.ch.systems[p.sys], q = m < S.to ? xOf(S.score.measures[m + 1].start + .001) : null, b = m > S.from ? xOf(M.start - .05) : null, first = !b || b.ch !== p.ch || b.sys !== p.sys; return {ch:p.ch, sys:p.sys, s, l:first ? s.l : p.x - 15, r:q && q.ch === p.ch && q.sys === p.sys ? q.x - 15 : s.r}; }
+function followShow(r, jump) {
+  if (r.busy) return; // the page is being set out again, for a turned phone
+  const m = r.now.bar; if (m !== r.bar || !r.el) { r.bar = m; const b = barBox(m); if (b) { if (!r.el || r.el.parentNode !== b.ch.marks) { if (r.el) r.el.remove(); r.el = document.createElement('div'); r.el.className = 'fbox'; b.ch.marks.appendChild(r.el); } Object.assign(r.el.style, {left:b.l + 'px', top:b.s.top - 8 + 'px', width:Math.max(20, b.r - b.l) + 'px', height:b.s.bot - b.s.top + 16 + 'px'}); }
+    $('#fsay').innerHTML = `<b>Bar ${esc(label(m))}</b> ${r.keys ? 'Following your piano' : 'Listening'}`; }
+  if (r.free > now()) return; // the player is looking around the page
+  const p = xOf(Math.max(S.score.measures[m].start + .001, r.now.q || 0)); if (p && S.mode !== 'line') follow(p, p.ch.systems[p.sys], $('#paper'), jump); else if (p) { const paper = $('#paper'), x = p.ch.el.offsetLeft + p.x, v = paper.clientWidth, off = x - paper.scrollLeft; if (off > v * .7 || off < 30) glide(paper, 'scrollLeft', x - v * .2); }
+}
+/* Tap a bar to say "I'm here". */
+function followTap(e) {
+  const r = run; if (!r || r.kind !== 'follow' || !r.tr) return; if (r.mc && r.mc.state !== 'running') r.mc.resume().catch(() => {}); for (const ch of S.chunks) { const b = ch.el.getBoundingClientRect(), y = e.clientY - b.top, x = e.clientX - b.left; if (y < 0 || y > b.height) continue; let best = null, bd = 1e9; for (let m = ch.a; m <= ch.b; m++) { const o = barBox(m); if (!o) continue; const dy = Math.max(0, o.s.top - y, y - o.s.bot), dx = Math.max(0, o.l - x, x - o.r), d = dy * 3 + dx; if (d < bd) { bd = d; best = m; } } if (best !== null) { r.free = 0; r.tr.place(best); r.now = {bar:best, i:r.tr.best, q:S.score.measures[best].start}; followShow(r); } return; }
+}
+function micPanel(e) {
+  const no = /NotAllowed|Security|Permission/i.test(e.name || ''), none = /NoMicrophone|NotSupported|TypeError/i.test(e.name || '');
+  panel('other', `<h3>${no ? 'The microphone is off' : none ? 'No microphone here' : 'The microphone didn\'t start'}</h3><p>${no ? 'Follow needs it to hear your piano. Allow the microphone for this browser in your phone\'s settings, then tap Follow again.' : none ? 'This browser doesn\'t let the page use the microphone. You can open the page in Safari and add your scores there.' : 'Close anything else that\'s using it, then tap Follow again.'}</p>
+   <p class="quiet" style="margin-top:10px">With your piano plugged in, Follow works from the keys and doesn't need the microphone.</p><p class="quiet" style="margin-top:10px">${esc(e.name || '')} ${esc(String(e.message || '').slice(0, 90))}</p>`);
+}
 
 async function startListen() {
   if (run) return; Metro.stop(); Sound.start(); clearMarks(); result = null; S.next = null; const r = run = {kind:'listen'}; refresh(); say('Getting the sound ready…'); await drawing; const snd = await prepare(); if (run !== r) return; if (!snd) { Sound.stale = true; halt(); S.next = null; refresh(); say('The sound didn\'t start. Tap Play again.'); return; } awake(r);
@@ -1552,10 +1706,10 @@ for (const x of ['pointerup', 'pointercancel', 'blur']) addEventListener(x, letG
 const acts = {
   library:showLibrary, midi:() => { sndNote = ''; sndReport = ''; Midi.scan(); midiPanel(); Midi.refresh(Midi.acc ? 'auto' : 'asked').then(() => { if (panelKind === 'midi') midiPanel(true); }); }, testsound:() => testSound(), restartsound:restartSound, copyreport:copyReport, rescan:async () => { await Midi.refresh('asked'); midiPanel(true); toast(Midi.state === 'on' || Midi.state === 'found' ? 'Found ' + Midi.name + '.' : 'No piano found yet. Check that it is on and the cable is in all the way.'); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
   prev:() => goPassage(S.pi - 1), next:() => S.drill ? drillBack() : goPassage(S.custom ? S.pi : S.pi + 1), drillback:drillBack, slower:() => setBpm(bpm() - 1), faster:() => setBpm(bpm() + 1), tempo:tempoPanel, loop:() => { S.loop = !S.loop; refresh(); }, click:toggleClick, metro:() => { if (Metro.src === 'try') Metro.stop(); else { if (run) { halt(); const k = panelKind; ready(); panelKind = k; } Metro.start('try', () => S.from); } tempoSync(); },
-  go:() => { if (run) { run.kind === 'perform' ? finishPerform(true) : (halt(), ready()); return; } if (S.next === 'stage') { setStage(nextStage()); return; } if (S.next === 'passage') { goPassage(S.pi + 1); return; } S.stage === 'listen' ? startListen() : S.stage === 'T' ? startPerform() : startLearn(); },
-  again:() => { closePanel(); startPerform(); }, up:() => { setTempo(Math.min(100, S.tempo + 10)); closePanel(); startPerform(); }, editpass:editPassages, savepass:savePassages, 'cal-time':calTime, 'cal-touch':calTouch, backup, demo:async () => openScore(await addXml(demoXml(), 'Example'))
+  go:() => { if (run && run.kind === 'follow') { stopFollow(); return; } if (run) { run.kind === 'perform' ? finishPerform(true) : (halt(), ready()); return; } if (S.next === 'stage') { setStage(nextStage()); return; } if (S.next === 'passage') { goPassage(S.pi + 1); return; } S.stage === 'listen' ? startListen() : S.stage === 'T' ? startPerform() : startLearn(); },
+  follow:startFollow, unfollow:stopFollow, again:() => { closePanel(); startPerform(); }, up:() => { setTempo(Math.min(100, S.tempo + 10)); closePanel(); startPerform(); }, editpass:editPassages, savepass:savePassages, 'cal-time':calTime, 'cal-touch':calTouch, backup, demo:async () => openScore(await addXml(demoXml(), 'Example'))
 };
-document.addEventListener('click', graphTap);
+document.addEventListener('click', graphTap); $('#paper').addEventListener('click', followTap); for (const x of ['touchmove', 'wheel']) $('#paper').addEventListener(x, () => { if (run && run.kind === 'follow') { run.free = now() + 8000; gl = null; } }, {passive:true}); // scrolling by hand gets a while to itself
 document.addEventListener('click', async e => {
   const b = e.target.closest('button'); if (e.target.id === 'scrim') { closePanel(); return; } if (!b) return; if (skipClick === b) { skipClick = null; return; } const d = b.dataset;
   try {
@@ -1574,8 +1728,8 @@ $('#file').addEventListener('change', async e => { const f = [...e.target.files]
 addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files.length) take([...e.dataTransfer.files]); });
 for (const x of ['pointerup', 'touchend', 'keydown']) addEventListener(x, () => { if (Sound.ctx && (Sound.stale || Sound.ctx.state !== 'running')) Sound.start(); }, true); // any tap can wake the sound
 const K = $('#keys'); K.addEventListener('pointerdown', keyDown); for (const x of ['pointerup', 'pointercancel']) addEventListener(x, keyUp);
-let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(async () => { if (!S || !S.score) return; const busy = run && run.kind; if (busy === 'learn') { const L = run.L; await draw(); buildKeys(); cur = null; for (let i = 0; i < L.i; i++) L.steps[i].notes.forEach(n => tint(n, n.hand === 'L' ? '#A65E00' : '#2B5FB3')); showStep(); return; } if (busy) halt(); await draw(); buildKeys(); if (result) showMarks(result); else ready(); }, 250); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) Midi.refresh('auto'); if (document.hidden) { Sound.stale = true; Metro.stop(); if (panelKind === 'tempo') tempoSync(); if (run && run.kind !== 'learn') { halt(); if (S) ready(); } } });
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(async () => { if (!S || !S.score) return; const busy = run && run.kind; if (busy === 'learn') { const L = run.L; await draw(); buildKeys(); cur = null; for (let i = 0; i < L.i; i++) L.steps[i].notes.forEach(n => tint(n, n.hand === 'L' ? '#A65E00' : '#2B5FB3')); showStep(); return; } if (busy === 'follow') { const r = run; r.busy = true; await draw(); r.busy = false; if (run === r && r.tr) { r.el = null; r.free = 0; followShow(r, true); } return; } if (busy) halt(); await draw(); buildKeys(); if (result) showMarks(result); else ready(); }, 250); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) Midi.refresh('auto'); if (document.hidden) { Sound.stale = true; Metro.stop(); if (panelKind === 'tempo') tempoSync(); if (run && run.kind === 'follow') stopFollow(); else if (run && run.kind !== 'learn') { halt(); if (S) ready(); } } });
 
 /* A short tune of our own, so the page can be tried before adding a score. */
 function demoXml() {
@@ -1584,7 +1738,7 @@ function demoXml() {
   const dyn = {0:'mp', 4:'f', 6:'p'};
   return `<?xml version="1.0"?><score-partwise version="3.1"><work><work-title>Example: a short walk</work-title></work><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${R.map((r, i) => `<measure number="${i + 1}">${i ? '' : '<attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><direction placement="above"><direction-type><words>Easy</words></direction-type><staff>1</staff><sound tempo="96"/></direction>'}${dyn[i] ? `<direction placement="below"><direction-type><dynamics><${dyn[i]}/></dynamics></direction-type><staff>1</staff></direction>` : ''}${r.split(' ').map(x => n(x, 1, 1)).join('')}<backup><duration>8</duration></backup>${L[i].split(' ').map(x => n(x, 5, 2)).join('')}</measure>`).join('')}</part></score-partwise>`;
 }
-window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store};
+window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store, barBox};
 $('#version').textContent = 'Version ' + VERSION;
 setInterval(() => { if (!document.hidden && Midi.acc && Midi.state !== 'on') { const k = Midi.ports(Midi.acc).map(i => i.id + i.name + i.state).join(); if (k !== Midi.seen) { Midi.seen = k; Midi.scan(); } } }, 1500); // for browsers that add a piano without saying so
 (async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); })();

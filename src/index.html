@@ -37,11 +37,13 @@
       <button class="icon" data-act="prev" aria-label="Previous passage"><svg viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6"/></svg></button>
       <button id="where" data-act="map"><b></b><span></span></button>
       <button class="icon" data-act="next" aria-label="Next passage"><svg viewBox="0 0 24 24"><path d="M10 6l6 6-6 6"/></svg></button>
+      <button class="toggle" id="t-follow" data-act="follow">Follow</button>
     </nav>
     <div id="stage">
       <div id="paper"><div id="sheet"></div></div>
       <div id="count" hidden></div>
     </div>
+    <div id="fbar" hidden><span id="hear" aria-hidden="true"><i></i><i></i><i></i><i></i></span><p id="fsay" role="status"></p><button class="btn" data-act="unfollow">Stop</button></div>
     <p id="say" role="status" aria-live="polite"></p>
     <div id="deck">
       <ol id="path"></ol>
