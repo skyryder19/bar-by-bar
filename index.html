@@ -882,21 +882,30 @@ class Listener {
     const n = this.n; this.win = Float32Array.from({length:n}, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * (i + .5) / n)); this.re = new Float32Array(n); this.im = new Float32Array(n);
     this.cos = Float32Array.from({length:n / 2}, (_, i) => Math.cos(2 * Math.PI * i / n)); this.sin = Float32Array.from({length:n / 2}, (_, i) => -Math.sin(2 * Math.PI * i / n));
     this.bands = Array.from({length:N}, (_, b) => { const f = 440 * 2 ** ((LO + b - 69) / 12), a = f * 2 ** (-.5 / 12) * n / sr, z = f * 2 ** (.5 / 12) * n / sr, lo = Math.max(1, Math.floor(a)), hi = Math.min(n / 2 - 1, Math.ceil(z)), w = []; for (let k = lo; k <= hi; k++) w.push(Math.max(0, Math.min(1, 1 - (Math.max(a - k, k - z, 0))))); return {lo, w}; });
-    this.floor = null; this.peak = 0; this.prev = []; this.fl = 0;
+    this.floor = null; this.peak = 0; this.prev = []; this.fl = 0; this.hist = []; this.a = Math.round(100 * n / sr); this.z = Math.round(4000 * n / sr); this.near = new Float32Array(24);
   }
   fft() {
     const n = this.n, re = this.re, im = this.im; for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
     for (let len = 2; len <= n; len <<= 1) { const h = len >> 1, st = n / len; for (let i = 0; i < n; i += len) for (let k = 0; k < h; k++) { const c = this.cos[k * st], s = this.sin[k * st], x = re[i+k+h] * c - im[i+k+h] * s, y = re[i+k+h] * s + im[i+k+h] * c; re[i+k+h] = re[i+k] - x; im[i+k+h] = im[i+k] - y; re[i+k] += x; im[i+k] += y; } }
   }
+  /* How many steady tones are ringing on after a strike. A piano leaves several; talk, steps and a humming room leave almost none.
+     A tone counts when it stands far above what's beside it, stayed at one pitch for a quarter of a second, and wasn't there before. */
+  ringing() {
+    const {re, im, a, z, near, hist} = this, p = new Float32Array(z + 16), pk = new Map(); for (let k = 0; k < z + 16; k++) p[k] = re[k] * re[k] + im[k] * im[k];
+    for (let k = a; k < z; k++) { if (!(p[k] > p[k-1] && p[k] >= p[k+1])) continue; let c = 0; for (let j = 3; j <= 14; j++) { near[c++] = p[Math.max(1, k - j)]; near[c++] = p[k + j]; } near.sort(); if (p[k] > 30 * near[12] + 1e-13) pk.set(k, k + .5 * (p[k-1] - p[k+1]) / (p[k-1] - 2 * p[k] + p[k+1])); }
+    hist.push({p, pk}); if (hist.length > 40) hist.shift(); const then = hist[hist.length - 7], mid = hist[hist.length - 4]; if (!then) return 0; let n = 0;
+    const had = (h, k, x) => { for (let j = k - 1; j <= k + 1; j++) if (h.pk.has(j) && Math.abs(h.pk.get(j) - x) < .6) return true; return false; };
+    for (const [k, x] of pk) { if (!had(then, k, x) || !had(mid, k, x)) continue; let low = Infinity; for (const h of hist) low = Math.min(low, Math.max(h.p[k-1], h.p[k], h.p[k+1])); if (p[k] > 6 * low) n++; } return n;
+  }
   /* x: at least `need` samples, the newest last. */
   look(x) {
-    const n = this.n, d = this.dec, o = x.length - n * d, re = this.re, im = this.im; for (let i = 0; i < n; i++) { const k = o + i * d; re[i] = (d === 2 ? .25 * (x[k-1] || 0) + .5 * x[k] + .25 * (x[k+1] || 0) : x[k]) * this.win[i]; im[i] = 0; } this.fft();
+    const n = this.n, d = this.dec, o = x.length - n * d, re = this.re, im = this.im; for (let i = 0; i < n; i++) { const k = o + i * d; re[i] = (d === 2 ? .25 * (x[k-1] || 0) + .5 * x[k] + .25 * (x[k+1] || 0) : x[k]) * this.win[i]; im[i] = 0; } this.fft(); const ring = this.ringing();
     const m = new Float32Array(N); let tot = 0; for (let b = 0; b < N; b++) { const {lo, w} = this.bands[b]; let e = 0; for (let i = 0; i < w.length; i++) { const k = lo + i; e += w[i] * (re[k] * re[k] + im[k] * im[k]); } m[b] = Math.sqrt(e); }
     // steady noise in each band is learned and taken off, and loudness is measured against the loudest of the last while
     if (!this.floor) this.floor = Float32Array.from(m); for (let b = 0; b < N; b++) { this.floor[b] = m[b] < this.floor[b] ? this.floor[b] * .8 + m[b] * .2 : this.floor[b] * 1.004 + 1e-7; m[b] = Math.max(0, m[b] - 1.8 * this.floor[b]); tot = Math.max(tot, m[b]); }
     this.peak = Math.max(tot, this.peak * .9985, .08); const L = new Float32Array(N); for (let b = 0; b < N; b++) L[b] = Math.log1p(60 * m[b] / this.peak); this.prev.push(L); if (this.prev.length > 4) this.prev.shift();
     const P = this.prev[Math.max(0, this.prev.length - 3)], D = new Float32Array(N); let f = 0; for (let b = 0; b < N; b++) { const v = L[b] - P[b]; if (v > .15) { D[b] = v; f += v; } }
-    this.fl = Math.max(f, this.fl * .997, 3); return {L, D, flux:f / this.fl, level:tot / this.peak};
+    this.fl = Math.max(f, this.fl * .997, 3); return {L, D, flux:f / this.fl, level:tot / this.peak, ring};
   }
 }
 
@@ -929,14 +938,21 @@ const T = {kA:16.2, kS:1.18, onA:.162, onS:6.16, jump:.0009, jumpStill:.05, skip
 class Tracker {
   constructor(score, at = 0) {
     this.score = score; this.ev = moments(score); const n = this.n = this.ev.length; this.A = new Float64Array(n); this.S = new Float64Array(n); this.age = new Float64Array(n); this.P = new Float64Array(n); this.nb = score.measures.length;
-    this.pace = 1.15; this.t = 0; this.quiet = 0; this.log = []; this.place(at);
+    this.pace = 1.15; this.t = 0; this.quiet = 0; this.log = []; this.open = 0; this.rings = []; this.back = []; this.place(at);
   }
   /* Put it at a bar, the tapped one or where the passage starts, to wait there for the first strike. */
   place(bar) { let i = this.ev.findIndex(e => e.m >= bar); if (i < 0) i = this.n - 1; this.A.fill(0); this.S.fill(0); this.age.fill(9); this.start = 1; this.bar = this.ev[i].m; this.best = i; this.sure = 1; this.log = []; this.hold = 0; this.want = -1; return this.bar; }
   reach(i) { // how likely a fresh start here is: bar lines near the last place come first
     const e = this.ev[i], d = e.m - this.bar, near = d === 0 || d === -1 ? T.near : d < 0 ? (d >= -4 ? 1 : d >= -12 ? T.mid : T.far) : d <= 2 ? T.fwd : d <= 8 ? T.fwd * .2 : T.far * .5; if (e.bar) return near; return d < -12 || d > 8 ? 0 : near * (Math.abs(e.q - Math.round(e.q)) < .01 ? .12 : .03);
   }
+  /* Only a piano moves it. Until one is heard it stays put and keeps the last half second, so that the first notes still count. */
   sound(f) {
+    if (f.ring === undefined) return this.step(f); this.rings.push(f.ring); if (this.rings.length > 10) this.rings.shift(); const was = this.open > 0; this.open = Math.max(0, this.open - HOP);
+    if (was ? f.ring >= 2 : this.rings.filter(x => x >= 3).length >= 4) this.open = 1.6; this.hears = this.open > 0; if (this.hears && was) return this.step(f);
+    this.back.push(f); if (!this.hears) { if (this.back.length > 16) this.back.shift(); this.t += HOP; this.quiet += HOP; return {bar:this.bar, i:this.best, q:this.ev[this.best].q, sure:this.sure}; }
+    let out; this.t -= HOP * (this.back.length - 1); for (const b of this.back) out = this.step(b); this.back = []; return out;
+  }
+  step(f) {
     this.t += HOP; const n = this.n, ev = this.ev, A = this.A, S = this.S, P = this.P, age = this.age; this.quiet = f.flux > T.onA * .6 ? 0 : this.quiet + HOP;
     const o = 1 / (1 + Math.exp(-(f.flux - T.onA) * T.onS * 2)), on = Math.min(.985, Math.max(.01, o)); let nl = 0, nd = 0; for (let b = 0; b < N; b++) { nl += f.L[b] * f.L[b]; nd += f.D[b] * f.D[b]; } nl = Math.sqrt(nl); nd = Math.sqrt(nd);
     if (nl < 1e-3 || (this.start && on < .5)) return this.show(); // silence says nothing, so stay
@@ -988,7 +1004,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 18; // shown on the page, so it can be read back
+const VERSION = 19; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -1456,8 +1472,8 @@ function followKey(m) { const r = run; if (!r.tr) return; if (!r.keys) { closeMi
 function barBox(m) { const M = S.score.measures[m], p = xOf(M.start + .001); if (!p) return null; const s = p.ch.systems[p.sys], q = m < S.to ? xOf(S.score.measures[m + 1].start + .001) : null, b = m > S.from ? xOf(M.start - .05) : null, first = !b || b.ch !== p.ch || b.sys !== p.sys; return {ch:p.ch, sys:p.sys, s, l:first ? s.l : p.x - 15, r:q && q.ch === p.ch && q.sys === p.sys ? q.x - 15 : s.r}; }
 function followShow(r, jump) {
   if (r.busy) return; // the page is being set out again, for a turned phone
-  const m = r.now.bar; if (m !== r.bar || !r.el) { r.bar = m; const b = barBox(m); if (b) { if (!r.el || r.el.parentNode !== b.ch.marks) { if (r.el) r.el.remove(); r.el = document.createElement('div'); r.el.className = 'fbox'; b.ch.marks.appendChild(r.el); } Object.assign(r.el.style, {left:b.l + 'px', top:b.s.top - 8 + 'px', width:Math.max(20, b.r - b.l) + 'px', height:b.s.bot - b.s.top + 16 + 'px'}); }
-    $('#fsay').innerHTML = `<b>Bar ${esc(label(m))}</b> ${r.keys ? 'Following your piano' : 'Listening'}`; }
+  const m = r.now.bar, on = r.keys || !!r.tr.hears; if (m !== r.bar || on !== r.on || !r.el) { r.on = on; r.bar = m; const b = barBox(m); if (b) { if (!r.el || r.el.parentNode !== b.ch.marks) { if (r.el) r.el.remove(); r.el = document.createElement('div'); r.el.className = 'fbox'; b.ch.marks.appendChild(r.el); } Object.assign(r.el.style, {left:b.l + 'px', top:b.s.top - 8 + 'px', width:Math.max(20, b.r - b.l) + 'px', height:b.s.bot - b.s.top + 16 + 'px'}); }
+    $('#fsay').innerHTML = `<b>Bar ${esc(label(m))}</b> ${on ? 'Following your piano' : 'Waiting for your piano'}`; }
   if (r.free > now()) return; // the player is looking around the page
   const p = xOf(Math.max(S.score.measures[m].start + .001, r.now.q || 0)); if (p && S.mode !== 'line') follow(p, p.ch.systems[p.sys], $('#paper'), jump); else if (p) { const paper = $('#paper'), x = p.ch.el.offsetLeft + p.x, v = paper.clientWidth, off = x - paper.scrollLeft; if (off > v * .7 || off < 30) glide(paper, 'scrollLeft', x - v * .2); }
 }
