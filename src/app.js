@@ -19,7 +19,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 17; // shown on the page, so it can be read back
+const VERSION = 18; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -31,6 +31,7 @@ const Sound = {
   /* Phones pause or drop a page's sound when a call, another app or a locked screen gets in the way, and the
      old connection can stay silent while claiming to run. Call this from a tap: it wakes the sound, or starts it afresh. */
   start() {
+    if (this.mic) return null; // never both at once: on iPhones the sound can then stay on the quiet earpiece, or stay silent
     const c0 = this.ctx; if (c0) {
       if (c0.state === 'running' && this.seen && this.seen.c === c0 && now() - this.seen.p > 600 && c0.currentTime === this.seen.t) this.stale = true;
       if (c0.state === 'closed') this.stale = true; this.seen = {c:c0, p:now(), t:c0.currentTime};
@@ -46,6 +47,9 @@ const Sound = {
     if (this.ctx.state !== 'running') try { this.ctx.resume().catch(e => this.oops(e)); } catch (e) { this.oops(e); }
     return this.ctx;
   },
+  mic:false, used:false,
+  /* Let go of the sound altogether, before the microphone opens. */
+  async close() { const c = this.ctx; if (!c) return; this.hush(); this.live.clear(); this.ctx = null; this.seen = null; c.onstatechange = null; try { await Promise.race([c.close(), wait(400)]); } catch (e) {} },
   saw() { this.past.push(this.ctx.state); if (this.past.length > 6) this.past.shift(); },
   oops(e) { this.err = String(e && (e.name || '') + ' ' + (e.message || e)).trim().slice(0, 140); },
   /* A bare way out with no effects, for a phone where the usual one stays silent. */
@@ -234,8 +238,8 @@ function judge(g, whole) { // whole: both hands, not stopped early
 const goalSay = () => { const n = runsNeeded(), k = Math.min(streak(), n); return passDone(S.from, S.to).known ? 'You\'ve learned this one. Play it again any time.' : `Learned after ${n === 1 ? 'one clean run' : n + ' clean runs in a row'} at ${fullBpm()} bpm${k ? `. You have ${k}` : ''}.`; };
 
 /* ================= opening a score ================= */
-async function openScore(id) {
-  const rec = await Store.get('scores', id); if (!rec) return; Sound.start(); Midi.connect(true);
+async function openScore(id, back) {
+  const rec = await Store.get('scores', id); if (!rec) return; if (!back) { Sound.start(); Midi.connect(true); }
   $('#library').hidden = true; $('#practice').hidden = false; $('#title').textContent = rec.title; say('Opening…'); $('#sheet').innerHTML = ''; await wait(30);
   const score = E.parseScore(rec.xml), prog = (await Store.get('progress', id)) || {id, bars:{}, pass:{}, runs:[], tempo:70};
   S = {rec, score, prog, tempo:prog.tempo || 70, loop:false, hand:'B', stage:'listen', osmd:null, cache:{}};
@@ -246,7 +250,7 @@ async function openScore(id) {
   S.osmd = new OpenSheetMusicDisplay('osmd-host', {backend:'svg', autoResize:false, drawTitle:false, drawSubtitle:false, drawComposer:false, drawLyricist:false, drawCredits:false, drawPartNames:false, drawPartAbbreviations:false, drawMeasureNumbers:true, autoBeam:!/<beam[ >]/.test(rec.xml), measureNumberInterval:1, followCursor:false});
   await S.osmd.load(score.engraveXml);
   if (score.notices.length) toast(score.notices.join(' '), 5000);
-  await goPassage(S.pi, true);
+  if (back && back.t < score.measures.length) await setRange(back.f, back.t, back.stage); else await goPassage(S.pi, true);
 }
 async function goPassage(i, first) {
   S.pi = E.clamp(i, 0, S.passages.length - 1); const p = S.passages[S.pi]; S.custom = false; S.prog.pi = S.pi; if (!first) saveProg();
@@ -450,14 +454,26 @@ async function startFollow() {
 }
 async function openMic(r) {
   const md = navigator.mediaDevices, AC = window.AudioContext || window.webkitAudioContext; if (!md || !md.getUserMedia || !AC) throw Object.assign(new Error('none'), {name:'NoMicrophone'});
-  try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
-  const c = r.mc = new AC(); c.resume().catch(() => {}); r.stream = await md.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); if (run !== r) { closeMic(r); return; }
+  Sound.mic = true; const shut = Sound.close(), c = r.mc = new AC(); c.resume().catch(() => {}); await shut; try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {} r.stream = await md.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); Sound.used = true; if (run !== r) { closeMic(r); return; }
   if (c.state !== 'running') await Promise.race([c.resume(), wait(1500)]); const an = r.an = c.createAnalyser(), z = c.createGain(); an.fftSize = 16384; z.gain.value = 0; c.createMediaStreamSource(r.stream).connect(an); an.connect(z); z.connect(c.destination); // turned all the way down: only there to keep it running
   r.buf = new Float32Array(16384); r.ear = new Follow.Listener(c.sampleRate); r.stream.getAudioTracks().forEach(t => { t.onended = () => { if (run === r) { stopFollow(); toast('The microphone stopped. Tap Follow to go again.', 5000); } }; });
 }
-function closeMic(r) { if (r.stream) r.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); if (r.mc) r.mc.close().catch(() => {}); const had = r.mc; r.stream = r.mc = r.an = null; if (had) { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} Sound.stale = true; } } // the next tap makes a fresh way out for the page's own sound
+async function closeMic(r) {
+  const c = r.mc; if (r.stream) r.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); r.stream = r.mc = r.an = null; if (!c) return;
+  try { await Promise.race([c.close(), wait(600)]); } catch (e) {} try { if (navigator.audioSession) navigator.audioSession.type = 'auto'; } catch (e) {} await wait(150); Sound.mic = false; // the page's own sound opens afresh at the next tap
+}
 function followEnd(r) { closeMic(r); if (r.el) r.el.remove(); if (S && r.home) { [S.from, S.to, S.stage, S.hand, S.custom, S.pi] = r.home; } }
-async function stopFollow() { if (!run || run.kind !== 'follow') return; halt(); $('#sheet').innerHTML = ''; drawKey = ''; await draw(); buildKeys(); refresh(); ready(); }
+async function stopFollow() {
+  const r = run; if (!r || r.kind !== 'follow' || r.ending) return; r.ending = true; r.tr = null; clearInterval(r.timer); $('#fsay').textContent = 'Going back to your passage…'; await closeMic(r); if (run !== r || await startOver(r)) return; halt(); $('#sheet').innerHTML = ''; drawKey = ''; await draw(); buildKeys(); refresh(); ready();
+}
+/* After the microphone, some iPhones only give a page its full sound back once it has been loaded again. So load it again, if it can
+   be reached, and carry on at the same passage. */
+async function startOver(r) {
+  if (!Sound.used || document.hidden || window.__PREVIEW || !S) return false; let ok = false;
+  try { const a = new AbortController(), t = setTimeout(() => a.abort(), 2500); ok = navigator.onLine !== false && (await fetch(location.href, {method:'HEAD', cache:'no-store', signal:a.signal})).ok; clearTimeout(t); sessionStorage.setItem('barbybar-back', JSON.stringify({id:S.rec.id, f:S.from, t:S.to, stage:S.stage, ...(r ? {f:r.home[0], t:r.home[1], stage:r.home[2]} : {}), at:Date.now()})); } catch (e) { return false; }
+  if (!ok || (run && run !== r)) return false; location.reload(); return true;
+}
+async function comeBack() { let b = null; try { b = JSON.parse(sessionStorage.getItem('barbybar-back')); sessionStorage.removeItem('barbybar-back'); } catch (e) {} if (!b || Date.now() - b.at > 60000) return; await openScore(b.id, b); }
 /* A look every 40 thousandths of a second. If the phone was busy, the ones it missed are made up from the last third of a second. */
 function followTick(r) {
   if (run !== r || !r.tr) return; const t = now(); let k = Math.round((t - r.last) / (Follow.HOP * 1000)); if (k < 1) return; r.last += k * Follow.HOP * 1000; if (k > 12) r.last = t; k = Math.min(k, 4); let f = null;
@@ -683,7 +699,7 @@ async function testSound(fresh) {
   const four = async () => { const t = c.currentTime + .05; [60, 64, 67, 72].forEach((m, i) => Sound.note(m, 88, t + i * .22, t + 1.7)); return listen(Sound.end, 1900); };
   sndShow('3 of 3: four piano notes'); try { p3 = await four(); if (up && p2 > .05 && !(p3 > .01)) { set.plain = true; saveSet(); Sound.simple(); p3 = await four(); } } catch (e) { Sound.oops(e); } if (!mine()) return;
   const t1 = c.currentTime; await wait(120); const lv = x => x !== x ? 'broken' : x.toFixed(2), as = navigator.audioSession;
-  sndReport = [`Version ${VERSION}`, `Sound: ${c.state}, clock ${c.currentTime > t1 ? 'moving' : 'stopped'}`, `States: ${Sound.past.join(' > ')}`, `Rate: ${c.sampleRate} Hz, started ${Sound.made}x`, `Levels: beep ${lv(p2)}, notes ${lv(p3)}`, `Gains: ${[Sound.out, Sound.lim, Sound.end].map(n => n.gain ? +n.gain.value.toFixed(2) : 'limiter').join(', ')}, click ${set.clickVol}`, `Path: ${set.plain ? 'simple' : 'normal'}, examples: ${Midi.out() ? 'piano' : 'this device'}`, `Phone player: ${el}`, `Session: ${as ? [as.type, as.state].filter(Boolean).join(', ') : 'not offered'}`, `Last error: ${Sound.err || 'none'}`].join('\n');
+  sndReport = [`Version ${VERSION}`, `Microphone used: ${Sound.used ? 'yes' : 'no'}`, `Sound: ${c.state}, clock ${c.currentTime > t1 ? 'moving' : 'stopped'}`, `States: ${Sound.past.join(' > ')}`, `Rate: ${c.sampleRate} Hz, started ${Sound.made}x`, `Levels: beep ${lv(p2)}, notes ${lv(p3)}`, `Gains: ${[Sound.out, Sound.lim, Sound.end].map(n => n.gain ? +n.gain.value.toFixed(2) : 'limiter').join(', ')}, click ${set.clickVol}`, `Path: ${set.plain ? 'simple' : 'normal'}, examples: ${Midi.out() ? 'piano' : 'this device'}`, `Phone player: ${el}`, `Session: ${as ? [as.type, as.state].filter(Boolean).join(', ') : 'not offered'}`, `Last error: ${Sound.err || 'none'}`].join('\n');
   sndShow('Which did you hear: 1 the low beep, 2 the high beep, 3 the four notes? If any was missing, send me the numbers you heard and this report.'); { const r = $('#sndrep'); if (r) r.scrollIntoView({block:'end'}); }
 }
 function restartSound() { return testSound(true); }
@@ -760,7 +776,7 @@ addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', 
 for (const x of ['pointerup', 'touchend', 'keydown']) addEventListener(x, () => { if (Sound.ctx && (Sound.stale || Sound.ctx.state !== 'running')) Sound.start(); }, true); // any tap can wake the sound
 const K = $('#keys'); K.addEventListener('pointerdown', keyDown); for (const x of ['pointerup', 'pointercancel']) addEventListener(x, keyUp);
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(async () => { if (!S || !S.score) return; const busy = run && run.kind; if (busy === 'learn') { const L = run.L; await draw(); buildKeys(); cur = null; for (let i = 0; i < L.i; i++) L.steps[i].notes.forEach(n => tint(n, n.hand === 'L' ? '#A65E00' : '#2B5FB3')); showStep(); return; } if (busy === 'follow') { const r = run; r.busy = true; await draw(); r.busy = false; if (run === r && r.tr) { r.el = null; r.free = 0; followShow(r, true); } return; } if (busy) halt(); await draw(); buildKeys(); if (result) showMarks(result); else ready(); }, 250); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) Midi.refresh('auto'); if (document.hidden) { Sound.stale = true; Metro.stop(); if (panelKind === 'tempo') tempoSync(); if (run && run.kind === 'follow') stopFollow(); else if (run && run.kind !== 'learn') { halt(); if (S) ready(); } } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { Midi.refresh('auto'); if (Sound.used && !Sound.mic && !run && S) startOver(); } if (document.hidden) { Sound.stale = true; Metro.stop(); if (panelKind === 'tempo') tempoSync(); if (run && run.kind === 'follow') stopFollow(); else if (run && run.kind !== 'learn') { halt(); if (S) ready(); } } });
 
 /* A short tune of our own, so the page can be tried before adding a score. */
 function demoXml() {
@@ -772,5 +788,5 @@ function demoXml() {
 window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store, barBox};
 $('#version').textContent = 'Version ' + VERSION;
 setInterval(() => { if (!document.hidden && Midi.acc && Midi.state !== 'on') { const k = Midi.ports(Midi.acc).map(i => i.id + i.name + i.state).join(); if (k !== Midi.seen) { Midi.seen = k; Midi.scan(); } } }, 1500); // for browsers that add a piano without saying so
-(async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); })();
+(async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); await comeBack(); })();
 })();
