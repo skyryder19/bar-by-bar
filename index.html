@@ -931,19 +931,37 @@ function moments(score) {
   return ev;
 }
 
-/* Chosen by trying many settings on 15 played practice sessions, then checked on six others. */
-const T = {kA:16.2, kS:1.18, onA:.162, onS:6.16, jump:.0009, jumpStill:.05, skip:.036, hz:.25, noA:.004, mid:.25, far:.004, near:1.5, fwd:.36, st:.002};
-/* The tracker keeps a chance for every moment in the score: just struck, or sounding on. A strike moves it forward, skips or goes back;
+/* Chosen by trying many settings on played practice sessions, then checked on others. */
+const T = {kA:16.2, kS:1.18, onA:.162, onS:6.16, jump:.000986, jumpStill:.0264, skip:.03, hz:.319, noA:.004, mid:.192, far:.004, near:1.5, fwd:.276, st:.002, back:13, ahead:3, win:32.4, winStill:8.78, keep:.992, hop:.841, hopN:5};
+/* A chance for every moment in the score: just struck, or sounding on. A strike moves it forward, skips or goes back;
    without one it stays where it is, however long the pause. */
+class Line {
+  constructor(n) { this.A = new Float64Array(n); this.S = new Float64Array(n); this.age = new Float64Array(n); this.n = n; this.R = null; }
+  clear() { this.A.fill(0); this.S.fill(0); this.age.fill(9); }
+  copy(o) { this.A.set(o.A); this.S.set(o.S); this.age.set(o.age); }
+  /* One look. Answers how well the line explains what was heard, as a logarithm. */
+  step(ev, eA, eS, fit, on, J, pace, keys, start) {
+    const {n, A, S, age, R} = this, nA = new Float64Array(n), nS = new Float64Array(n), P = new Float64Array(n); let sum = 0; for (let i = 0; i < n; i++) sum += A[i] + S[i]; if (!(sum > 0)) return null;
+    const go = j => { if (j < 0) return 0; const x = age[j] / (ev[j].dur * pace); return T.hz * (x > .55 ? 1 : x > .3 ? .35 : .04); }; let z = 0;
+    for (let i = 0; i < n; i++) {
+      let a = (i ? (S[i-1] + A[i-1] * .5) * go(i - 1) : 0) + (i > 1 ? S[i-2] * go(i - 2) * T.skip : 0) + (i > 2 ? S[i-3] * go(i - 3) * T.skip * .4 : 0) + A[i] * .25 + (keys ? S[i] * (ev[i].roll ? .3 : .02) : 0) + sum * J * R[i]; if (i === start) a += .3 * sum + 1e-3;
+      const s = A[i] * .75 + S[i] * (1 - go(i) * .5) + (i ? S[i-1] * go(i - 1) * T.noA : 0); if (a < sum * 1e-9 && s < sum * 1e-10) { P[i] = 9; continue; } if (eS[i] < 0) fit(i);
+      nA[i] = a * on * eA[i] * eS[i]; nS[i] = s * (1 - on) * eS[i]; z += nA[i] + nS[i]; P[i] = A[i] + S[i] > 0 ? (S[i] * (1 - go(i) * .5) * (age[i] + HOP) + A[i] * .75 * HOP) / Math.max(EPS, s) : 0;
+    }
+    if (!(z > 0)) return null; for (let i = 0; i < n; i++) { A[i] = nA[i] / z; S[i] = nS[i] / z; if (A[i] + S[i] < 1e-15) { A[i] = 0; S[i] = Math.max(0, S[i]); } age[i] = P[i]; } return Math.log(z / sum);
+  }
+}
+/* Two of them run side by side. One only knows the bars around the place shown, and that is the one on the screen. The other
+   may go anywhere, and takes over only once it has explained the playing clearly better for a while: much in a piece sounds alike. */
 class Tracker {
   constructor(score, at = 0) {
-    this.score = score; this.ev = moments(score); const n = this.n = this.ev.length; this.A = new Float64Array(n); this.S = new Float64Array(n); this.age = new Float64Array(n); this.P = new Float64Array(n); this.nb = score.measures.length;
+    this.score = score; this.ev = moments(score); const n = this.n = this.ev.length; this.by = new Line(n); this.all = new Line(n); this.eA = new Float64Array(n); this.eS = new Float64Array(n); this.nb = score.measures.length;
     this.pace = 1.15; this.t = 0; this.quiet = 0; this.log = []; this.open = 0; this.rings = []; this.back = []; this.place(at);
   }
   /* Put it at a bar, the tapped one or where the passage starts, to wait there for the first strike. */
-  place(bar) { let i = this.ev.findIndex(e => e.m >= bar); if (i < 0) i = this.n - 1; this.A.fill(0); this.S.fill(0); this.age.fill(9); this.start = 1; this.bar = this.ev[i].m; this.best = i; this.sure = 1; this.log = []; this.hold = 0; this.want = -1; return this.bar; }
-  reach(i) { // how likely a fresh start here is: bar lines near the last place come first
-    const e = this.ev[i], d = e.m - this.bar, near = d === 0 || d === -1 ? T.near : d < 0 ? (d >= -4 ? 1 : d >= -12 ? T.mid : T.far) : d <= 2 ? T.fwd : d <= 8 ? T.fwd * .2 : T.far * .5; if (e.bar) return near; return d < -12 || d > 8 ? 0 : near * (Math.abs(e.q - Math.round(e.q)) < .01 ? .12 : .03);
+  place(bar) { let i = this.ev.findIndex(e => e.m >= bar); if (i < 0) i = this.n - 1; this.by.clear(); this.all.clear(); this.by.S[i] = this.all.S[i] = 1; this.start = 1; this.bar = this.ev[i].m; this.best = i; this.sure = 1; this.log = []; this.hold = 0; this.want = -1; this.lead = 0; this.hits = 0; this.Rb = -1; return this.bar; }
+  reach(i, wide) { // how likely a fresh start here is: bar lines near the last place come first
+    const e = this.ev[i], d = e.m - this.bar; if (!wide && (d < -T.back || d > T.ahead)) return 0; const near = d === 0 || d === -1 ? T.near : d < 0 ? (d >= -4 ? 1 : d >= -12 ? T.mid : T.far) : d <= 2 ? T.fwd : d <= 8 ? T.fwd * .2 : T.far * .5; if (e.bar) return near; return d < -12 || d > 8 ? 0 : near * (Math.abs(e.q - Math.round(e.q)) < .01 ? .12 : .03);
   }
   /* Only a piano moves it. Until one is heard it stays put and keeps the last half second, so that the first notes still count. */
   sound(f) {
@@ -953,27 +971,22 @@ class Tracker {
     let out; this.t -= HOP * (this.back.length - 1); for (const b of this.back) out = this.step(b); this.back = []; return out;
   }
   step(f) {
-    this.t += HOP; const n = this.n, ev = this.ev, A = this.A, S = this.S, P = this.P, age = this.age; this.quiet = f.flux > T.onA * .6 ? 0 : this.quiet + HOP;
+    this.t += HOP; const n = this.n, ev = this.ev, hit = f.flux > T.onA * .6; if (hit && this.quiet > .6) this.fresh = this.t; this.quiet = hit ? 0 : this.quiet + HOP;
     const o = 1 / (1 + Math.exp(-(f.flux - T.onA) * T.onS * 2)), on = Math.min(.985, Math.max(.01, o)); let nl = 0, nd = 0; for (let b = 0; b < N; b++) { nl += f.L[b] * f.L[b]; nd += f.D[b] * f.D[b]; } nl = Math.sqrt(nl); nd = Math.sqrt(nd);
     if (nl < 1e-3 || (this.start && on < .5)) return this.show(); // silence says nothing, so stay
-    const J = (this.start ? T.st : this.quiet > .6 ? T.jumpStill : T.jump), nA = new Float64Array(n), nS = new Float64Array(n); if (!this.R || this.Rb !== this.bar) { this.R = Float64Array.from(ev, (_, i) => this.reach(i)); const s = this.R.reduce((a, b) => a + b, 0); this.R = this.R.map(x => x / s); this.Rb = this.bar; }
-    let sum = 0; for (let i = 0; i < n; i++) sum += A[i] + S[i]; sum = sum || 1; const loud = Math.min(1, nl / 4);
-    for (let i = 0; i < n; i++) {
-      const go = j => { if (j < 0) return 0; const x = age[j] / (ev[j].dur * this.pace); return T.hz * (x > .55 ? 1 : x > .3 ? .35 : .04); };
-      let a = (i ? (S[i-1] + A[i-1] * .5) * go(i - 1) : 0) + (i > 1 ? S[i-2] * go(i - 2) * T.skip : 0) + (i > 2 ? S[i-3] * go(i - 3) * T.skip * .4 : 0) + A[i] * .25 + (f.keys ? S[i] * (ev[i].roll ? .3 : .02) : 0) + sum * J * this.R[i]; if (this.start && i === this.best) a += .3 * sum + 1e-3;
-      const s = A[i] * .75 + S[i] * (1 - go(i) * .5) + (i ? S[i-1] * go(i - 1) * T.noA : 0);
-      if (a < sum * 1e-9 && s < sum * 1e-10) { nA[i] = nS[i] = 0; P[i] = 9; continue; } let ca = 0, cs = 0; const p = ev[i].on, q = ev[i].all; if (on > .02) for (let b = 0; b < N; b++) ca += p[b] * f.D[b]; for (let b = 0; b < N; b++) cs += q[b] * f.L[b]; ca = nd ? ca / nd : 0; cs = nl ? cs / nl : 0;
-      nA[i] = a * on * Math.exp(T.kA * (ca - .55)) * Math.exp(T.kS * loud * (cs - .6)); nS[i] = s * (1 - on) * Math.exp(T.kS * loud * (cs - .6));
-      P[i] = A[i] + S[i] > 0 ? (A[i] * .75 * 0 + S[i] * (1 - go(i) * .5) * (age[i] + HOP) + A[i] * .75 * (HOP)) / Math.max(EPS, s) : 0;
-    }
-    let z = 0; for (let i = 0; i < n; i++) z += nA[i] + nS[i]; if (!(z > 0)) return this.show(); let top = 0; for (let i = 0; i < n; i++) { A[i] = nA[i] / z; S[i] = nS[i] / z; if (A[i] + S[i] < 1e-15) { A[i] = 0; S[i] = Math.max(0, S[i]); } age[i] = P[i]; if (A[i] > top) top = A[i]; }
-    if (this.start && on > .5) this.start = 0; return this.show();
+    if (on > .5 && !(this.on > .5)) this.hits++; this.on = on; const still = this.quiet > .6 || this.t - (this.fresh || -9) < .3, J = this.start ? T.st : this.quiet > .6 ? T.jumpStill : T.jump, loud = Math.min(1, nl / 4);
+    this.eS.fill(-1); const fit = i => { const p = ev[i].on, q = ev[i].all; let ca = 0, cs = 0; if (on > .02 && nd) { for (let b = 0; b < N; b++) ca += p[b] * f.D[b]; ca /= nd; } for (let b = 0; b < N; b++) cs += q[b] * f.L[b]; cs /= nl; this.eA[i] = Math.exp(T.kA * (ca - .55)); this.eS[i] = Math.exp(T.kS * loud * (cs - .6)); }; // worked out only where it's needed
+    if (this.Rb !== this.bar) { this.by.R = this.sum1(ev.map((_, i) => this.reach(i, false))); this.all.R = this.sum1(ev.map((_, i) => this.reach(i, true))); this.Rb = this.bar; }
+    const st = this.start ? this.best : -1, a = this.by.step(ev, this.eA, this.eS, fit, on, J, this.pace, f.keys, st), b = this.all.step(ev, this.eA, this.eS, fit, on, J, this.pace, f.keys, st);
+    if (a === null && b !== null) this.by.copy(this.all); this.lead = Math.max(-1, this.lead * T.keep + (a === null || b === null ? 0 : b - a));
+    if (this.start && on > .5) this.start = 0; if (this.lead > (this.t - (this.fresh || -99) < 4 ? T.winStill : T.win)) { this.by.copy(this.all); this.lead = 0; this.hold = 0; } return this.show();
   }
+  sum1(r) { const s = r.reduce((a, b) => a + b, 0) || 1; return Float64Array.from(r, x => x / s); }
   /* Decide what to show: forward to the next bar at once, anything else only when it's clear. */
   show() {
-    const pb = new Float64Array(this.nb); let bi = 0, bv = 0; for (let i = 0; i < this.n; i++) { const v = this.A[i] + this.S[i]; pb[this.ev[i].m] += v; if (v > bv) { bv = v; bi = i; } } if (!(bv > 0)) return {bar:this.bar, i:this.best, sure:0};
+    const {A, S} = this.by, pb = new Float64Array(this.nb); let bi = 0, bv = 0; for (let i = 0; i < this.n; i++) { const v = A[i] + S[i]; pb[this.ev[i].m] += v; if (v > bv) { bv = v; bi = i; } } if (!(bv > 0)) return {bar:this.bar, i:this.best, sure:0};
     let mb = 0; for (let m = 1; m < this.nb; m++) if (pb[m] > pb[mb]) mb = m; const d = mb - this.bar; this.sure = pb[mb];
-    if (d !== 0) { const need = d === 1 ? [.5, 1] : d > 1 ? [.8, 4] : [.7, 3]; this.hold = this.want === mb ? this.hold + 1 : 1; this.want = mb; if (pb[mb] > need[0] && this.hold >= need[1]) { this.bar = mb; this.hold = 0; if (d < 0 || d > 1) this.log = []; } } else this.hold = 0;
+    if (d !== 0) { const need = d === 1 ? [.5, 1] : d > 1 ? [T.hop, T.hopN] : [.7, 3]; this.hold = this.want === mb ? this.hold + 1 : 1; this.want = mb; if (pb[mb] > need[0] && this.hold >= need[1]) { this.bar = mb; this.hold = 0; if (d < 0 || d > 1) this.log = []; } } else this.hold = 0;
     if (this.ev[bi].m === this.bar && bi !== this.best) { this.best = bi; if (this.quiet < .8) { this.log.push([this.t, this.ev[bi].sec]); while (this.log.length > 2 && this.t - this.log[0][0] > 6) this.log.shift(); const a = this.log[0], ds = this.ev[bi].sec - a[1], dt = this.t - a[0]; if (dt > 1.5 && ds > .5) this.pace = this.pace * .8 + .2 * Math.min(3.5, Math.max(.45, dt / ds)); } else this.log = [[this.t, this.ev[bi].sec]]; }
     return {bar:this.bar, i:this.best, q:this.ev[this.best].q, sure:this.sure};
   }
@@ -1004,8 +1017,8 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 19; // shown on the page, so it can be read back
-const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
+const VERSION = 20; // shown on the page, so it can be read back
+const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, latP:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
 const saveSet = () => { try { localStorage.setItem('barbybar-settings', JSON.stringify(set)); } catch (e) {} };
@@ -1072,6 +1085,40 @@ const Sound = {
   hush() { const c = this.ctx; if (!c) return; for (const h of this.live) { try { h.g.gain.cancelScheduledValues(0); h.g.gain.setTargetAtTime(0, c.currentTime, .03); h.s.stop(c.currentTime + .15); } catch (e) {} } this.live.clear(); },
   lag() { return this.ctx ? (this.ctx.outputLatency || this.ctx.baseLatency || 0) * 1000 : 0; }
 };
+
+/* A second way to be heard. Once the microphone has been open, some iPhones leave a page's own sound running but silent until the browser
+   is closed, while their ordinary audio player still works. So from then on the music and the clicks are made as a recording and played by it.
+   The mark lasts as long as that silence can: until the browser is closed. */
+const Player = {
+  el:null, url:null, id:null, pings:{}, rate:32000,
+  on() { try { return sessionStorage.getItem('barbybar-player') === '1'; } catch (e) { return !!this.mark; } },
+  use(v) { this.mark = v; try { v ? sessionStorage.setItem('barbybar-player', '1') : sessionStorage.removeItem('barbybar-player'); } catch (e) {} },
+  /* Straight from a tap: a player that has been started by one may be started again later without. */
+  wake() { try { if (navigator.audioSession && !Sound.mic) navigator.audioSession.type = 'playback'; } catch (e) {} if (!this.el) { this.el = new Audio(); this.el.preload = 'auto'; } if (this.id) return; this.el.muted = false; this.el.loop = false; this.el.src = URL.createObjectURL(this.wav(new Float32Array(800), 8000)); this.el.play().catch(() => {}); },
+  wav(d, sr) { const n = d.length, b = new ArrayBuffer(44 + n * 2), v = new DataView(b), w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0))); w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true); const o = new Int16Array(b, 44); for (let i = 0; i < n; i++) o[i] = Math.max(-1, Math.min(1, d[i])) * 32767; return new Blob([b], {type:'audio/wav'}); },
+  /* The same notes and clicks as always, worked out ahead of time instead of live. */
+  async make(len, fill) {
+    const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext, c = new OC(1, Math.ceil(len * this.rate), this.rate), o = Object.create(Sound); o.ctx = c; o.live = new Set(); o.out = c.createGain(); o.out.gain.value = 1.9;
+    const a = c.createDynamicsCompressor(), l = o.lim = c.createDynamicsCompressor(), m = c.createGain(); a.threshold.value = -14; a.knee.value = 10; a.ratio.value = 9; a.attack.value = .002; a.release.value = .15; l.threshold.value = -5; l.knee.value = 0; l.ratio.value = 20; l.attack.value = .001; l.release.value = .06; m.gain.value = .74; o.out.connect(a); a.connect(l); l.connect(m); m.connect(c.destination);
+    await fill(o); return (await c.startRendering()).getChannelData(0);
+  },
+  /* Play it, and answer once it's really moving. */
+  async play(d, {loop = false, from = 0, sr = this.rate} = {}) {
+    const id = this.id = {}, el = this.el, blob = this.wav(d, sr), go = async src => { el.src = src; el.loop = loop; if (from) el.currentTime = from; await el.play(); }; if (this.url) URL.revokeObjectURL(this.url); this.url = URL.createObjectURL(blob);
+    try { await go(this.url); } catch (e) { if (this.id !== id) return false; Sound.oops(e); try { await go(await new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result); f.onerror = no; f.readAsDataURL(blob); })); } catch (e) { Sound.oops(e); if (this.id === id) this.id = null; return false; } }
+    for (let i = 0; i < 40 && this.id === id; i++) { if (el.currentTime > from + .001) { this.t0 = null; this.time(); el.onpause = () => { if (this.id === id && !el.ended) playerStopped(); }; return true; } await wait(25); } if (this.id === id) this.stop(); return false;
+  },
+  /* Seconds into the recording. A phone's own answer comes in steps, so this runs on the page's clock and is checked against it. */
+  time() { const t = now(), x = t - this.el.currentTime * 1000; if (this.t0 === null || Math.abs(x - this.t0) > 90) this.t0 = x; else if (x < this.t0) this.t0 = x; else this.t0 += (x - this.t0) * .01; return this.el.ended ? this.el.duration : (t - this.t0) / 1000; },
+  stop() { this.id = null; const el = this.el; if (!el) return; el.onpause = null; try { el.pause(); } catch (e) {} },
+  /* One note or click, now. */
+  ping(key, make) { const p = this.pings[key] = this.pings[key] || make(); try { const a = new Audio(p); a.volume = 1; a.play().catch(() => {}); return {end:() => { let n = 5; const f = setInterval(() => { if (--n > 0) try { a.volume = n / 5; } catch (e) {} if (n <= 0) { clearInterval(f); a.pause(); } }, 25); }}; } catch (e) { return null; } },
+  note(m, vel) { const root = 21 + 3 * Math.round((m - 21) / 3), v = Math.ceil(vel / 32) * 32; return this.ping(m + '/' + v, () => { const b = Sound.tone.call(Object.create(Sound, {ctx:{value:{createBuffer:(c, n, sr) => new AudioBuffer({numberOfChannels:c, length:n, sampleRate:sr})}}}), root).getChannelData(0), n = Math.min(b.length, 64000), d = new Float32Array(n), g = 1.4 * (.08 + .55 * (v / 127) ** 1.7); for (let i = 0; i < n; i++) d[i] = b[i] * g * Math.min(1, (n - i) / 8000); return URL.createObjectURL(this.wav(d, Math.round(32000 * 2 ** ((m - root) / 12)))); }); },
+  click(down) { const sr = 16000, n = Math.round(sr * (down ? .17 : .1)), d = new Float32Array(n), v = Math.min(.95, (down ? .8 : .7) * 1.35 * Sound.vol() ** 1.6), f = down ? 2200 : 1000; for (let i = 0; i < n; i++) { const p = (i * f / sr) % 1; d[i] = (1 - 4 * Math.abs(p - .5)) * -v * Math.min(1, i / 8) * Math.exp(-Math.max(0, i / sr - .012) * (down ? 45 : 75)); } return d; },
+  /* The metronome alone: whole bars of clicks, going round. */
+  async metro(w) { const sr = 16000, beat = w.beat * 100 / S.tempo, bar = beat * w.beats, bars = Math.max(1, Math.round(60 / bar)), n = Math.round(bar * bars * sr), d = new Float32Array(n), a = this.click(true), b = this.click(false); for (let i = 0; i < bars * w.beats; i++) { const x = i % w.beats ? b : a, o = Math.round(i * beat * sr); for (let j = 0; j < x.length && o + j < n; j++) d[o + j] += x[j]; } return this.play(d, {loop:true, sr}); }
+};
+function playerStopped() { const r = run; Player.stop(); if (Metro.src && !r) { Metro.stop(); if (panelKind === 'tempo') tempoSync(); } else if (r && r.kind === 'learn') Metro.stop(); else if (r) { halt(); ready(); say('Your phone paused the sound. Tap ' + (S.stage === 'listen' ? 'Play' : 'Start') + ' to go again.'); } }
 
 /* ================= MIDI ================= */
 const Midi = {
@@ -1384,8 +1431,8 @@ function hintKeys(notes) { for (const m in keyEls) keyEls[m].classList.remove('n
   const w = $('#keys-wrap'); if (x.length && w.scrollWidth > w.clientWidth + 4) { const a = Math.min(...x), b = Math.max(...x); if (a < w.scrollLeft + 10 || b > w.scrollLeft + w.clientWidth - 40) w.scrollLeft = (a + b) / 2 - w.clientWidth / 2; } }
 const flash = (m, c, ms) => { const k = keyEls[m]; if (!k) return; k.classList.remove('ok', 'no'); k.classList.add(c); if (ms) setTimeout(() => k.classList.remove(c), ms); };
 const touching = {};
-function keyDown(e) { const k = document.elementFromPoint(e.clientX, e.clientY); const el = k && k.closest && k.closest('.k'); if (!el) return; e.preventDefault(); Sound.start(); const m = +el.dataset.m, r = el.getBoundingClientRect(), v = Math.round(38 + 62 * E.clamp((e.clientY - r.top) / r.height, 0, 1)); keyUp(e); touching[e.pointerId] = {m, h:Sound.ctx && Sound.note(m, v, Sound.ctx.currentTime)}; noteOn(m, v, now(), 'touch'); }
-function keyUp(e) { const t = touching[e.pointerId]; if (!t) return; delete touching[e.pointerId]; if (t.h) t.h.end(Sound.ctx.currentTime); noteOff(t.m); }
+function keyDown(e) { const k = document.elementFromPoint(e.clientX, e.clientY); const el = k && k.closest && k.closest('.k'); if (!el) return; e.preventDefault(); Sound.start(); const m = +el.dataset.m, r = el.getBoundingClientRect(), v = Math.round(38 + 62 * E.clamp((e.clientY - r.top) / r.height, 0, 1)); keyUp(e); touching[e.pointerId] = {m, h:Player.on() ? Player.note(m, v) : Sound.ctx && Sound.note(m, v, Sound.ctx.currentTime)}; noteOn(m, v, now(), 'touch'); }
+function keyUp(e) { const t = touching[e.pointerId]; if (!t) return; delete touching[e.pointerId]; if (t.h) t.h.end(Sound.ctx ? Sound.ctx.currentTime : 0); noteOff(t.m); }
 
 /* More room for the notes: while playing on a short screen the headings step aside, and with a real piano the drawn keys shrink. */
 function room() { const p = $('#practice'); p.classList.toggle('playing', !!run); p.classList.toggle('following', !!run && run.kind === 'follow'); $('#fbar').hidden = !(run && run.kind === 'follow'); p.classList.toggle('real', Midi.state === 'on'); p.classList.toggle('nokeys', !set.keys); }
@@ -1401,30 +1448,39 @@ function noteOn(m, vel, t, src) {
 function noteOff(m) { const k = keyEls[m]; if (k) k.classList.remove('ok', 'no'); }
 
 /* ================= transport ================= */
-function halt() { Metro.stop(); if (!run) return; const r = run; run = null; clearInterval(r.timer); cancelAnimationFrame(r.raf); clearTimeout(r.hint); clearTimeout(r.again); Sound.hush(); Midi.hush(); $('#count').hidden = true; if (r.lock) r.lock.release().catch(() => {}); if (r.kind === 'follow') followEnd(r); if (S) refresh(); }
+function halt() { Metro.stop(); if (!run) return; const r = run; run = null; clearInterval(r.timer); cancelAnimationFrame(r.raf); clearTimeout(r.hint); clearTimeout(r.again); Sound.hush(); Player.stop(); Midi.hush(); $('#count').hidden = true; if (r.lock) r.lock.release().catch(() => {}); if (r.kind === 'follow') followEnd(r); if (S) refresh(); }
 async function awake(r) { try { r.lock = await navigator.wakeLock.request('screen'); if (run !== r) r.lock.release(); } catch (e) {} }
 /* Sends sound a little ahead of time so a busy screen can't make it stutter. */
 function schedule(r, items, play) { r.i = 0; items.sort((a, b) => a.at - b.at); const f = () => { const h = Sound.ctx.currentTime + .35; while (r.i < items.length && r.c0 + items[r.i].at < h) { play(items[r.i], Math.max(Sound.ctx.currentTime, r.c0 + items[r.i].at)); r.i++; } }; f(); r.timer = setInterval(f, 60); }
+/* The same through the phone's own player: everything made first, then started. `r.at()` is the time since the first note. */
+async function record(r, items, sound, pre, len) {
+  const o = Midi.out(), draw = () => Player.make(pre + len, async s => { let k = 0; for (const it of items) { if (it.ev && !Midi.out()) { const b = 21 + 3 * Math.round((it.ev.midi - 21) / 3); if (!s.buf[b]) { s.tone(b); if (++k % 3 === 0) await wait(0); } } sound(s, it, pre + it.at); } });
+  const d = await draw(); if (run !== r) return false; if (!await Player.play(d)) return false; if (run !== r) { Player.stop(); return false; } r.at = () => Player.time() - pre; r.player = true;
+  r.redo = async () => { const d = await draw(); if (run === r) await Player.play(d, {from:Player.time() + .02}); };
+  if (o) { const ev = items.filter(i => i.ev).sort((a, b) => a.at - b.at); let i = 0; const f = () => { const t = r.at(); while (i < ev.length && ev[i].at < t + .35) { const e = ev[i++], p = now() + (e.at - t) * 1000; Midi.sent = Midi.sent || new Set(); Midi.sent.add(e.ev.midi); try { o.send([0x90, e.ev.midi, e.ev.vel], p); o.send([0x80, e.ev.midi, 0], p + Math.max(40, (e.ev.off - e.ev.t) * 1000 - 15)); } catch (x) {} } }; f(); r.timer = setInterval(f, 60); } return true;
+}
+const recNote = (s, e, t) => { if (!Midi.out()) s.note(e.midi, e.vel, t, t + e.off - e.t); };
 function voice(ev, t, r) { const o = Midi.out(); if (o) { const p = t => now() + (t - Sound.ctx.currentTime) * 1000; Midi.sent = Midi.sent || new Set(); Midi.sent.add(ev.midi); try { o.send([0x90, ev.midi, ev.vel], p(t)); o.send([0x80, ev.midi, 0], p(t + Math.max(.04, ev.off - ev.t - .015))); return; } catch (e) {} } Sound.note(ev.midi, ev.vel, t, t + ev.off - ev.t); }
 /* The metronome on its own, for learning at your own pace or trying a speed. In Listen and In time the clicks are part of the music's own schedule. */
 const Metro = {
   timer:0, id:null, src:null, live:[],
   async start(src, bar) {
-    this.stop(); Sound.start(); const id = this.id = {}; this.src = src; if (!await Sound.alive()) { if (this.id === id) { this.stop(); Sound.stale = true; toast('The sound didn\'t start. Tap it again.'); } return; } if (this.id !== id) return;
+    this.stop(); if (Player.on()) { Player.wake(); const id = this.id = {}; this.src = src; let w = E.written(S.score, bar()), sp = S.tempo; const go = async () => { const ok = await Player.metro(w); if (!ok && this.id === id) { this.stop(); toast('The sound didn\'t start. Tap it again.'); } }; this.timer = setInterval(() => { if (this.id !== id || !S) return; const x = E.written(S.score, bar()); if (x.beat !== w.beat || x.beats !== w.beats || S.tempo !== sp) { w = x; sp = S.tempo; go(); } }, 150); await go(); if (this.id !== id && !this.id) Player.stop(); return; }
+    Sound.start(); const id = this.id = {}; this.src = src; if (!await Sound.alive()) { if (this.id === id) { this.stop(); Sound.stale = true; toast('The sound didn\'t start. Tap it again.'); } return; } if (this.id !== id) return;
     let next = Sound.ctx.currentTime + .1, i = 0; const f = () => { if (this.id !== id || !S) return; const c = Sound.ctx.currentTime; if (next < c - .3) next = c + .05;
       while (next < c + .15) { const w = E.written(S.score, bar()); if (i >= w.beats) i = 0; this.live.push(Sound.tick(Math.max(c, next), i === 0)); if (this.live.length > 8) this.live.shift(); i++; next += w.beat * 100 / S.tempo; } };
     f(); this.timer = setInterval(f, 40);
   },
-  stop() { clearInterval(this.timer); this.id = null; this.src = null; if (Sound.ctx) for (const h of this.live) try { h.g.gain.cancelScheduledValues(0); h.g.gain.value = 0; h.s.stop(); } catch (e) {} this.live = []; }
+  stop() { clearInterval(this.timer); if (this.src && Player.id) Player.stop(); this.id = null; this.src = null; if (Sound.ctx) for (const h of this.live) try { h.g.gain.cancelScheduledValues(0); h.g.gain.value = 0; h.s.stop(); } catch (e) {} this.live = []; }
 };
 const learnMetro = () => Metro.start('learn', () => run && run.L ? (run.L.step || run.L.steps[0]).m : S.from);
 function toggleClick() {
   const k = learning() ? 'learnClick' : 'tempoClick'; set[k] = !set[k]; saveSet(); refresh(); if (panelKind === 'tempo') tempoSync();
-  if (run && run.kind === 'learn') set[k] ? learnMetro() : Metro.stop(); toast(!set[k] ? 'Metronome off.' : run ? 'Metronome on.' : `Metronome on. It starts when you tap ${S.stage === 'listen' ? 'Play' : 'Start'}.`, 2200);
+  if (run && run.kind === 'learn') set[k] ? learnMetro() : Metro.stop(); else if (run && run.redo) run.redo(); toast(!set[k] ? 'Metronome off.' : run ? 'Metronome on.' : `Metronome on. It starts when you tap ${S.stage === 'listen' ? 'Play' : 'Start'}.`, 2200);
 }
 /* The phone took the sound away mid-play: try to get it back, otherwise stop and say so. */
-function soundChanged() { const r = run; if (!r || r.kind === 'learn' || !r.c0 || Sound.ctx.state === 'running') return; Sound.stale = true; Sound.ctx.resume().catch(() => {}); setTimeout(() => { if (run !== r || (Sound.ctx && Sound.ctx.state === 'running')) return; halt(); ready(); say('Your phone paused the sound. Tap ' + (S.stage === 'listen' ? 'Play' : 'Start') + ' to go again.'); }, 700); }
-async function prepare(hand) { Sound.start(); const roots = new Set(); for (const n of S.score.notes) if (n.m >= S.from && n.m <= S.to && !Midi.out()) roots.add(21 + 3 * Math.round((n.midi - 21) / 3)); let k = 0; for (const r of roots) if (!Sound.buf[r]) { Sound.tone(r); if (++k % 3 === 0) await wait(0); } return Sound.alive(); }
+function soundChanged() { const r = run; if (!r || r.kind === 'learn' || !r.c0 || r.player || !Sound.ctx || Sound.ctx.state === 'running') return; Sound.stale = true; Sound.ctx.resume().catch(() => {}); setTimeout(() => { if (run !== r || (Sound.ctx && Sound.ctx.state === 'running')) return; halt(); ready(); say('Your phone paused the sound. Tap ' + (S.stage === 'listen' ? 'Play' : 'Start') + ' to go again.'); }, 700); }
+async function prepare(hand) { if (Player.on()) return true; Sound.start(); const roots = new Set(); for (const n of S.score.notes) if (n.m >= S.from && n.m <= S.to && !Midi.out()) roots.add(21 + 3 * Math.round((n.midi - 21) / 3)); let k = 0; for (const r of roots) if (!Sound.buf[r]) { Sound.tone(r); if (++k % 3 === 0) await wait(0); } return Sound.alive(); }
 
 /* ================= following along ================= */
 /* The whole piece as sheet music that keeps up with the player, by microphone or from the plugged-in piano. The microphone has a
@@ -1439,7 +1495,7 @@ async function startFollow() {
 }
 async function openMic(r) {
   const md = navigator.mediaDevices, AC = window.AudioContext || window.webkitAudioContext; if (!md || !md.getUserMedia || !AC) throw Object.assign(new Error('none'), {name:'NoMicrophone'});
-  Sound.mic = true; const shut = Sound.close(), c = r.mc = new AC(); c.resume().catch(() => {}); await shut; try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {} r.stream = await md.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); Sound.used = true; if (run !== r) { closeMic(r); return; }
+  Sound.mic = true; const shut = Sound.close(), c = r.mc = new AC(); c.resume().catch(() => {}); await shut; try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {} r.stream = await md.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); Sound.used = true; Player.use(true); if (run !== r) { closeMic(r); return; }
   if (c.state !== 'running') await Promise.race([c.resume(), wait(1500)]); const an = r.an = c.createAnalyser(), z = c.createGain(); an.fftSize = 16384; z.gain.value = 0; c.createMediaStreamSource(r.stream).connect(an); an.connect(z); z.connect(c.destination); // turned all the way down: only there to keep it running
   r.buf = new Float32Array(16384); r.ear = new Follow.Listener(c.sampleRate); r.stream.getAudioTracks().forEach(t => { t.onended = () => { if (run === r) { stopFollow(); toast('The microphone stopped. Tap Follow to go again.', 5000); } }; });
 }
@@ -1488,10 +1544,11 @@ function micPanel(e) {
 }
 
 async function startListen() {
-  if (run) return; Metro.stop(); Sound.start(); clearMarks(); result = null; S.next = null; const r = run = {kind:'listen'}; refresh(); say('Getting the sound ready…'); await drawing; const snd = await prepare(); if (run !== r) return; if (!snd) { Sound.stale = true; halt(); S.next = null; refresh(); say('The sound didn\'t start. Tap Play again.'); return; } awake(r);
-  const sp = S.tempo / 100, pf = E.performance(S.score, S.from, S.to, S.hand, sp); r.c0 = Sound.ctx.currentTime + .2; say(S.hand === 'B' ? 'Listen and follow the blue band.' : S.hand === 'R' ? '<span class="r">Right hand only.</span>' : '<span class="l">Left hand only.</span>');
-  schedule(r, pf.events.map(e => ({at:e.t, ev:e})).concat(E.clicks(S.score, S.from, S.to, sp).map(c => ({at:c.t, tick:1, met:1, down:c.down}))), (it, t) => it.tick ? set.tempoClick && Sound.tick(t, it.down) : voice(it.ev, t, r));
-  const q0 = pf.sl.q0, lit = new Set(); const f = () => { if (run !== r) return; const t = Sound.ctx.currentTime - r.c0; if (t >= 0) { cursorAt(qOf(t * sp)); for (const e of pf.events) { if (e.t > t) break; if (!lit.has(e) && e.t <= t) { lit.add(e); if (t - e.t < .3) { const k = keyEls[e.midi]; if (k) { k.classList.add(e.n && e.n.hand === 'L' ? 'nl' : 'nr'); setTimeout(() => k.classList.remove('nl', 'nr'), Math.min(900, (e.end - e.t) * 900)); } } } } }
+  if (run) return; Metro.stop(); const pl = Player.on(); if (pl) Player.wake(); else Sound.start(); clearMarks(); result = null; S.next = null; const r = run = {kind:'listen'}; refresh(); say('Getting the sound ready…'); await drawing; const snd = await prepare(); if (run !== r) return; if (!snd) { Sound.stale = true; halt(); S.next = null; refresh(); say('The sound didn\'t start. Tap Play again.'); return; } awake(r);
+  const sp = S.tempo / 100, pf = E.performance(S.score, S.from, S.to, S.hand, sp), items = pf.events.map(e => ({at:e.t, ev:e})).concat(E.clicks(S.score, S.from, S.to, sp).map(c => ({at:c.t, tick:1, met:1, down:c.down})));
+  if (pl) { if (!await record(r, items, (s, it, t) => it.tick ? set.tempoClick && s.tick(t, it.down) : recNote(s, it.ev, t), .2, pf.dur + .6)) { if (run !== r) return; halt(); S.next = null; refresh(); say('The sound didn\'t start. Tap Play again.'); return; } } else { r.c0 = Sound.ctx.currentTime + .2; r.at = () => Sound.ctx.currentTime - r.c0; } say(S.hand === 'B' ? 'Listen and follow the blue band.' : S.hand === 'R' ? '<span class="r">Right hand only.</span>' : '<span class="l">Left hand only.</span>');
+  if (!pl) schedule(r, items, (it, t) => it.tick ? set.tempoClick && Sound.tick(t, it.down) : voice(it.ev, t, r));
+  const q0 = pf.sl.q0, lit = new Set(); const f = () => { if (run !== r) return; const t = r.at(); if (t >= 0) { cursorAt(qOf(t * sp)); for (const e of pf.events) { if (e.t > t) break; if (!lit.has(e) && e.t <= t) { lit.add(e); if (t - e.t < .3) { const k = keyEls[e.midi]; if (k) { k.classList.add(e.n && e.n.hand === 'L' ? 'nl' : 'nr'); setTimeout(() => k.classList.remove('nl', 'nr'), Math.min(900, (e.end - e.t) * 900)); } } } } }
     if (t > pf.dur + .25) { markDone('listen'); if (S.loop) { halt(); startListen(); } else { halt(); S.next = nextStage() ? 'stage' : null; say('That\'s the passage. Tap Listen to hear it again.'); refresh(); } return; } r.raf = requestAnimationFrame(f); }; r.raf = requestAnimationFrame(f);
 }
 const qOf = rel => { const abs = rel + S.score.secAt(S.score.measures[S.from].start); let x = S.score.tempos[0]; for (const t of S.score.tempos) if (t.sec <= abs + 1e-9) x = t; return Math.min(x.q + (abs - x.sec) * x.bpm / 60, S.score.measures[S.to].start + S.score.measures[S.to].len - .001); };
@@ -1499,7 +1556,7 @@ const qOf = rel => { const abs = rel + S.score.secAt(S.score.measures[S.from].st
 /* ---- learn ---- */
 const nm = ns => { const g = h => ns.filter(n => (n.hand === 'L' ? 'L' : 'R') === h).map(n => esc(n.name)).join(' '); const r = g('R'), l = g('L'); return (r ? `<span class="r">${r}</span>` : '') + (r && l ? ' with ' : '') + (l ? `<span class="l">${l}</span>` : ''); };
 function startLearn(silent) {
-  if (run) return; Metro.stop(); clearMarks(); result = null; S.next = null; Sound.start(); const sl = E.slice(S.score, S.from, S.to, activeHand()); const L = new E.Learner(sl); if (!L.steps.length) { say('There is nothing for this hand here.'); return; }
+  if (run) return; Metro.stop(); clearMarks(); result = null; S.next = null; if (Player.on()) Player.wake(); else Sound.start(); const sl = E.slice(S.score, S.from, S.to, activeHand()); const L = new E.Learner(sl); if (!L.steps.length) { say('There is nothing for this hand here.'); return; }
   run = {kind:'learn', L}; awake(run); refresh(); showStep(); if (set.learnClick) learnMetro();
 }
 function showStep() { const L = run.L, s = L.step; cursorAt(s.q); clearTimeout(run.hint); const show = () => { if (!run || run.L !== L) return; hintKeys(L.need); say('Play ' + nm(L.need)); }; if (set.hints === 'always') show(); else { hintKeys(null); say(`Bar ${esc(label(s.m))}`); if (set.hints === 'slip') run.hint = setTimeout(show, 4000); } }
@@ -1518,15 +1575,16 @@ function finishLearn() {
 
 /* ---- play in time, graded ---- */
 async function startPerform() {
-  if (run) return; Metro.stop(); Sound.start(); clearMarks(); result = null; S.next = null; closePanel(); const r = run = {kind:'perform', played:[]}; refresh(); say('Getting ready…'); await drawing; const snd = await prepare(); if (run !== r) return; if (!snd) { Sound.stale = true; toast('There is no sound right now, so follow the count on screen.'); } awake(r);
+  if (run) return; Metro.stop(); const pl = Player.on(); if (pl) Player.wake(); else Sound.start(); clearMarks(); result = null; S.next = null; closePanel(); const r = run = {kind:'perform', played:[]}; refresh(); say('Getting ready…'); await drawing; const snd = await prepare(); if (run !== r) return; if (!snd) { Sound.stale = true; toast('There is no sound right now, so follow the count on screen.'); } awake(r);
   const sp = r.speed = S.tempo / 100, hand = r.hand = S.hand, sl = r.sl = E.slice(S.score, S.from, S.to, hand), ci = E.countIn(S.score, S.from, sp), dur = r.dur = sl.dur / sp; hintKeys(null);
-  r.c0 = Sound.ctx.currentTime + .25 + ci.len; const lag = set.latency === null ? Sound.lag() : set.latency; r.p0 = now() + (r.c0 - Sound.ctx.currentTime) * 1000 + E.clamp(lag, -50, 400); // when the first beat is heard
+  if (!pl) r.c0 = Sound.ctx.currentTime + .25 + ci.len; const lag = pl ? (set.latP || 0) : set.latency === null ? Sound.lag() : set.latency; if (!pl) r.p0 = now() + (r.c0 - Sound.ctx.currentTime) * 1000 + E.clamp(lag, -50, 400); // when the first beat is heard
   const items = []; for (let i = 0; i < ci.n; i++) items.push({at:i * ci.beat - ci.len, tick:1, down:i % ci.per === 0}); E.clicks(S.score, S.from, S.to, sp).forEach(c => items.push({at:c.t, tick:1, met:1, down:c.down}));
   if (set.other && hand !== 'B') { const o = E.performance(S.score, S.from, S.to, hand === 'R' ? 'L' : 'R', sp); o.events.filter(e => !e.n || e.n.hand !== 'B').forEach(e => items.push({at:e.t, ev:e})); }
-  schedule(r, items, (it, t) => it.tick ? (!it.met || set.tempoClick) && Sound.tick(t, it.down) : voice(it.ev, t, r));
+  if (pl) { const ok = await record(r, items, (s, it, t) => it.tick ? (!it.met || set.tempoClick) && s.tick(t, it.down) : recNote(s, it.ev, t), .25 + ci.len, dur + 1.5); if (run !== r) return; if (!ok) { halt(); ready(); say('The sound didn\'t start. Tap Start again.'); return; } r.p0 = now() - r.at() * 1000 + E.clamp(lag, -50, 400); }
+  else schedule(r, items, (it, t) => it.tick ? (!it.met || set.tempoClick) && Sound.tick(t, it.down) : voice(it.ev, t, r));
   r.fol = new E.Follower(sl.notes.map(n => ({t:n.t / sp, midi:n.midi, opt:n.opt}))); r.left = sl.notes.map(n => ({n, t:n.t / sp})); r.need = sl.notes.filter(n => !n.opt).length; r.got = 0;
   const cnt = $('#count'); say('Count in…'); cursorAt(sl.q0, true);
-  const f = () => { if (run !== r) return; const t = (now() - r.p0) / 1000; if (t < 0) { const k = Math.floor((t + ci.len) / ci.beat); cnt.hidden = k < 0; cnt.textContent = k % ci.per + 1; } else { if (!cnt.hidden) { cnt.hidden = true; say('Playing…'); } cursorAt(qOf(Math.min(t * sp, sl.dur - .001))); } if (t > dur + (r.got >= r.need ? .3 : 1.3)) { finishPerform(); return; } r.raf = requestAnimationFrame(f); }; r.raf = requestAnimationFrame(f);
+  const f = () => { if (run !== r) return; if (pl && now() < r.p0 - 60) r.p0 = now() - r.at() * 1000 + E.clamp(lag, -50, 400); const t = (now() - r.p0) / 1000; if (t < 0) { const k = Math.floor((t + ci.len) / ci.beat); cnt.hidden = k < 0; cnt.textContent = k % ci.per + 1; } else { if (!cnt.hidden) { cnt.hidden = true; say('Playing…'); } cursorAt(qOf(Math.min(t * sp, sl.dur - .001))); } if (t > dur + (r.got >= r.need ? .3 : 1.3)) { finishPerform(); return; } r.raf = requestAnimationFrame(f); }; r.raf = requestAnimationFrame(f);
 }
 function performPress(m, vel, t) {
   const r = run; if (!r.p0) return; const x = (t - r.p0) / 1000; if (x < -.6) return; r.played.push({t:x, midi:m, vel}); // the live colours are a guess, the grade is worked out at the end
@@ -1593,7 +1651,7 @@ function advice(g) {
   if (g.timing !== null) {
     const all = g.bars.filter(b => b.time), ear = all.filter(b => b.time === 'early'), lat = all.filter(b => b.time === 'late'), n = g.bars.length;
     if (Math.abs(g.pace) > .025 && n > 1) out.push(g.pace < 0 ? `You sped up as you went, about ${Math.round(-g.pace * 100)}% faster than the click.` : `You slowed down as you went, about ${Math.round(g.pace * 100)}% slower than the click.`);
-    else if (lat.length > 1 && lat.length >= n * .7) out.push(`You were behind the click by about ${secs(g.late)} throughout.${g.uneven < .03 && set.latency === null ? ' If it felt on the beat to you, measure the click delay in settings.' : ''}`);
+    else if (lat.length > 1 && lat.length >= n * .7) out.push(`You were behind the click by about ${secs(g.late)} throughout.${g.uneven < .03 && (Player.on() ? set.latP : set.latency) === null ? ' If it felt on the beat to you, measure the click delay in settings.' : ''}`);
     else if (ear.length > 1 && ear.length >= n * .7) out.push(`You were ahead of the click by about ${secs(g.late)} throughout.`);
     else { if (ear.length) out.push(`Ahead of the click in ${barsSay(ear.map(b => b.m))}.`); if (lat.length) out.push(`Behind the click in ${barsSay(lat.map(b => b.m))}.`); }
     if (g.uneven > .055) out.push('The notes inside the beat were uneven. A slower speed helps with that.');
@@ -1662,7 +1720,7 @@ function settingsPanel() {
    <div class="row"><div>On-screen keys</div>${seg('keys', [[true, 'Show'], [false, 'Hide']], set.keys)}</div>
    <div class="row"><div>Play examples through<small>${t ? 'Your piano can play them itself' : 'This device is used until your piano is heard'}</small></div>${seg('soundOut', [['phone', 'This device'], ['piano', 'Piano']], set.soundOut)}</div>
    <h4>Match it to your piano</h4>
-   <div class="row"><div>Click delay<small>${set.latency === null ? 'Not measured yet' : Math.round(set.latency) + ' ms'}</small></div><button class="btn" data-act="cal-time">Measure</button></div>
+   <div class="row"><div>Click delay<small>${(Player.on() ? set.latP : set.latency) === null ? 'Not measured yet' : Math.round(Player.on() ? set.latP : set.latency) + ' ms'}</small></div><button class="btn" data-act="cal-time">Measure</button></div>
    <div class="row"><div>Your touch<small>${set.touch ? `Soft ${set.touch.soft}, medium ${set.touch.mid}, loud ${set.touch.loud}` : 'Using typical values'}</small></div><button class="btn" data-act="cal-touch">Measure</button></div>
    <div class="row"><div>Piano and sound check<small>See what your piano sends, and test the sound</small></div><button class="btn" data-act="midi">Open</button></div>
    <h4>Your data</h4><p class="quiet">Scores and progress are kept only in this browser. A backup file holds both. To bring one back, open it with Add a score.</p>${PREVIEW ? '' : '<div class="acts"><button class="btn" data-act="backup">Save a backup</button></div>'}
@@ -1678,14 +1736,15 @@ async function testSound(fresh) {
   if (run) { halt(); const k = panelKind; if (S) ready(); panelKind = k; } Metro.stop(); const id = testing = {}, mine = () => testing === id && !$('#panel').hidden; sndReport = '';
   let el = 'started'; try { const a = new Audio(beepWav); a.play().then(() => { el = 'played'; }, e => { el = 'refused: ' + (e.name || e); }); } catch (e) { el = 'failed: ' + (e.name || e); }
   if (fresh) { Sound.stale = true; set.plain = false; saveSet(); } Sound.err = fresh ? '' : Sound.err; const c = Sound.start(); if (!c) { sndShow('This browser has no sound for pages.'); return; }
-  sndShow('1 of 3: one low beep'); const up = await Sound.alive(); await wait(750); if (!mine()) return;
+  Player.wake(); sndShow('1 of 4: one low beep'); const up = await Sound.alive(); await wait(750); if (!mine()) return;
   const listen = async (node, ms) => { const an = c.createAnalyser(), buf = new Float32Array(an.fftSize); node.connect(an); let p = 0; const t0 = now(); while (now() - t0 < ms) { an.getFloatTimeDomainData(buf); for (const v of buf) { if (v !== v) { p = NaN; break; } p = Math.max(p, Math.abs(v)); } if (p !== p) break; await wait(25); } try { node.disconnect(an); } catch (e) {} return p; };
-  sndShow('2 of 3: one high beep'); let p2 = 0, p3 = 0; try { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + .05; o.frequency.value = 880; g.gain.value = .4; o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + .4); p2 = await listen(g, 900); } catch (e) { Sound.oops(e); } if (!mine()) return;
+  sndShow('2 of 4: one high beep'); let p2 = 0, p3 = 0; try { const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + .05; o.frequency.value = 880; g.gain.value = .4; o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + .4); p2 = await listen(g, 900); } catch (e) { Sound.oops(e); } if (!mine()) return;
   const four = async () => { const t = c.currentTime + .05; [60, 64, 67, 72].forEach((m, i) => Sound.note(m, 88, t + i * .22, t + 1.7)); return listen(Sound.end, 1900); };
-  sndShow('3 of 3: four piano notes'); try { p3 = await four(); if (up && p2 > .05 && !(p3 > .01)) { set.plain = true; saveSet(); Sound.simple(); p3 = await four(); } } catch (e) { Sound.oops(e); } if (!mine()) return;
+  sndShow('3 of 4: four piano notes'); try { p3 = await four(); if (up && p2 > .05 && !(p3 > .01)) { set.plain = true; saveSet(); Sound.simple(); p3 = await four(); } } catch (e) { Sound.oops(e); } if (!mine()) return;
+  sndShow('4 of 4: four clicks'); let p4 = 'no'; try { const x = await Player.make(2.2, async s => { for (let i = 0; i < 4; i++) s.tick(.15 + i * .45, i === 0); }); if (!mine()) return; if (await Player.play(x)) p4 = 'yes'; await wait(1900); Player.stop(); } catch (e) { Sound.oops(e); } if (!mine()) return;
   const t1 = c.currentTime; await wait(120); const lv = x => x !== x ? 'broken' : x.toFixed(2), as = navigator.audioSession;
-  sndReport = [`Version ${VERSION}`, `Microphone used: ${Sound.used ? 'yes' : 'no'}`, `Sound: ${c.state}, clock ${c.currentTime > t1 ? 'moving' : 'stopped'}`, `States: ${Sound.past.join(' > ')}`, `Rate: ${c.sampleRate} Hz, started ${Sound.made}x`, `Levels: beep ${lv(p2)}, notes ${lv(p3)}`, `Gains: ${[Sound.out, Sound.lim, Sound.end].map(n => n.gain ? +n.gain.value.toFixed(2) : 'limiter').join(', ')}, click ${set.clickVol}`, `Path: ${set.plain ? 'simple' : 'normal'}, examples: ${Midi.out() ? 'piano' : 'this device'}`, `Phone player: ${el}`, `Session: ${as ? [as.type, as.state].filter(Boolean).join(', ') : 'not offered'}`, `Last error: ${Sound.err || 'none'}`].join('\n');
-  sndShow('Which did you hear: 1 the low beep, 2 the high beep, 3 the four notes? If any was missing, send me the numbers you heard and this report.'); { const r = $('#sndrep'); if (r) r.scrollIntoView({block:'end'}); }
+  sndReport = [`Version ${VERSION}`, `Microphone used: ${Sound.used ? 'yes' : 'no'}`, `Sound: ${c.state}, clock ${c.currentTime > t1 ? 'moving' : 'stopped'}`, `States: ${Sound.past.join(' > ')}`, `Rate: ${c.sampleRate} Hz, started ${Sound.made}x`, `Levels: beep ${lv(p2)}, notes ${lv(p3)}`, `Gains: ${[Sound.out, Sound.lim, Sound.end].map(n => n.gain ? +n.gain.value.toFixed(2) : 'limiter').join(', ')}, click ${set.clickVol}`, `Path: ${set.plain ? 'simple' : 'normal'}, examples: ${Midi.out() ? 'piano' : 'this device'}`, `Phone player: ${el}, clicks ${p4}, in use: ${Player.on() ? 'yes' : 'no'}`, `Session: ${as ? [as.type, as.state].filter(Boolean).join(', ') : 'not offered'}`, `Last error: ${Sound.err || 'none'}`].join('\n');
+  sndShow(Player.on() ? 'Which did you hear: 1 the low beep, 2 the high beep, 3 the four notes, 4 the four clicks? Listen and the metronome use the same way as the clicks now.' : 'Which did you hear: 1 the low beep, 2 the high beep, 3 the four notes, 4 the four clicks? If 2 and 3 were silent, tap the button below.'); { const b = $('#sndsw'); if (b) b.hidden = Player.on(); } { const r = $('#sndrep'); if (r) r.scrollIntoView({block:'end'}); }
 }
 function restartSound() { return testSound(true); }
 async function copyReport() { try { await navigator.clipboard.writeText(Midi.report() + (sndReport ? '\n' + sndReport : '')); toast('Copied.'); } catch (e) { const r = document.createRange(); r.selectNodeContents($(sndReport ? '#sndrep' : '#midirep') || $('#panel-body')); const g = getSelection(); g.removeAllRanges(); g.addRange(r); toast('Press and hold the report to copy it.'); } }
@@ -1696,16 +1755,17 @@ function midiPanel(update) {
    ${ins.length > 1 ? `<div class="row" style="margin-top:12px"><div>Listen to</div><select id="inp"><option value="all">Everything</option>${ins.map(i => `<option value="${esc(i.id)}" ${set.input === i.id ? 'selected' : ''}>${esc(i.name || 'Input')}</option>`).join('')}</select></div>` : ''}
    ${no ? '' : `<h4>What arrives</h4><div class="log" id="midirep" style="${log}">${esc(Midi.report())}</div>`}
    <h4>Sound</h4><div class="acts" style="margin-top:0"><button class="btn" data-act="testsound">Test the sound</button><button class="btn" data-act="restartsound">Restart the sound</button></div><p id="snd" style="margin-top:12px">${esc(sndNote)}</p><div class="log" id="sndrep" style="margin-top:10px;${log}" ${sndReport ? '' : 'hidden'}>${esc(sndReport)}</div>
-   <div class="acts"><button class="btn" id="sndcopy" data-act="copyreport">Copy the report</button></div><p class="quiet" style="margin-top:12px">Version ${VERSION}</p>`;
+   <div class="acts"><button class="btn primary" id="sndsw" data-act="useplayer" ${sndReport && !Player.on() ? '' : 'hidden'}>I didn\'t hear them all</button><button class="btn" id="sndcopy" data-act="copyreport">Copy the report</button></div><p class="quiet" style="margin-top:12px">Version ${VERSION}</p>`;
   if (update && panelKind === 'midi') { if (document.activeElement && document.activeElement.id === 'inp') return; $('#panel-body').innerHTML = h; } else panel('midi', h);
 }
 let calib = null;
 async function calTime() {
-  halt(); if (!await prepare()) { Sound.stale = true; toast('The sound didn\'t start. Tap Measure again.'); return; } const beat = .7, n = 12, c0 = Sound.ctx.currentTime + .6, p0 = now() + .6 * 1000, d = [];
+  halt(); const pl = Player.on(), beat = .7, n = 12, d = []; let c0, p0; if (pl) Player.wake(); if (!await prepare()) { Sound.stale = true; toast('The sound didn\'t start. Tap Measure again.'); return; }
+  if (pl) { const x = await Player.make(n * beat + 1.2, async s => { for (let i = 0; i < n; i++) s.tick(.6 + i * beat, i % 4 === 0); }); if (!await Player.play(x)) { toast('The sound didn\'t start. Tap Measure again.'); return; } p0 = now() + (.6 - Player.time()) * 1000; } else { c0 = Sound.ctx.currentTime + .6; p0 = now() + .6 * 1000; }
   panel('cal', '<h3>Measure the click delay</h3><p>Press any key along with each click, twelve times.</p><p class="log" id="cal" style="margin-top:12px;min-height:0">0 of 12</p>');
-  for (let i = 0; i < n; i++) Sound.tick(c0 + i * beat, i % 4 === 0); const f = (m, v, t) => { const x = (t - p0) / 1000, i = Math.round(x / beat), e = x - i * beat; if (i >= 0 && i < n && Math.abs(e) < .33) { d.push(e * 1000); const c = $('#cal'); if (c) c.textContent = `${d.length} of 12`; } };
-  Midi.listeners.add(f); const tm = setTimeout(() => { Midi.listeners.delete(f); calib = null; if (d.length < 5) { panel('cal', '<h3>Not enough presses</h3><p>I heard ' + d.length + '. Try again and press a key on every click.</p><div class="acts"><button class="btn primary" data-act="cal-time">Try again</button></div>'); return; } set.latency = E.clamp(E.median(d.slice(1)), -50, 400); saveSet(); settingsPanel(); toast(`Click delay set to ${Math.round(set.latency)} ms.`); }, (n * beat + .8) * 1000);
-  calib = {stop() { clearTimeout(tm); Midi.listeners.delete(f); Sound.hush(); }};
+  if (!pl) for (let i = 0; i < n; i++) Sound.tick(c0 + i * beat, i % 4 === 0); const f = (m, v, t) => { const x = (t - p0) / 1000, i = Math.round(x / beat), e = x - i * beat; if (i >= 0 && i < n && Math.abs(e) < .33) { d.push(e * 1000); const c = $('#cal'); if (c) c.textContent = `${d.length} of 12`; } };
+  Midi.listeners.add(f); const tm = setTimeout(() => { Midi.listeners.delete(f); calib = null; if (d.length < 5) { panel('cal', '<h3>Not enough presses</h3><p>I heard ' + d.length + '. Try again and press a key on every click.</p><div class="acts"><button class="btn primary" data-act="cal-time">Try again</button></div>'); return; } const ms = E.clamp(E.median(d.slice(1)), -50, 400); set[pl ? 'latP' : 'latency'] = ms; saveSet(); settingsPanel(); toast(`Click delay set to ${Math.round(ms)} ms.`); }, (n * beat + .8) * 1000);
+  calib = {stop() { clearTimeout(tm); Midi.listeners.delete(f); Sound.hush(); Player.stop(); }};
 }
 function calTouch() {
   halt(); const st = [['soft', 'softly, like p'], ['mid', 'at a comfortable middle, like mf'], ['loud', 'strongly, like f']], got = {}; let k = 0, v = [];
@@ -1736,7 +1796,7 @@ for (const x of ['pointerup', 'pointercancel', 'blur']) addEventListener(x, letG
 
 /* ================= taps ================= */
 const acts = {
-  library:showLibrary, midi:() => { sndNote = ''; sndReport = ''; Midi.scan(); midiPanel(); Midi.refresh(Midi.acc ? 'auto' : 'asked').then(() => { if (panelKind === 'midi') midiPanel(true); }); }, testsound:() => testSound(), restartsound:restartSound, copyreport:copyReport, rescan:async () => { await Midi.refresh('asked'); midiPanel(true); toast(Midi.state === 'on' || Midi.state === 'found' ? 'Found ' + Midi.name + '.' : 'No piano found yet. Check that it is on and the cable is in all the way.'); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
+  library:showLibrary, midi:() => { sndNote = ''; sndReport = ''; Midi.scan(); midiPanel(); Midi.refresh(Midi.acc ? 'auto' : 'asked').then(() => { if (panelKind === 'midi') midiPanel(true); }); }, testsound:() => testSound(), restartsound:restartSound, useplayer:() => { Player.use(true); $('#sndsw').hidden = true; toast('Listen and the metronome now play another way. Try Listen again.', 4500); }, copyreport:copyReport, rescan:async () => { await Midi.refresh('asked'); midiPanel(true); toast(Midi.state === 'on' || Midi.state === 'found' ? 'Found ' + Midi.name + '.' : 'No piano found yet. Check that it is on and the cable is in all the way.'); }, settings:settingsPanel, close:closePanel, map:() => { pickA = null; halt(); mapPanel(); },
   prev:() => goPassage(S.pi - 1), next:() => S.drill ? drillBack() : goPassage(S.custom ? S.pi : S.pi + 1), drillback:drillBack, slower:() => setBpm(bpm() - 1), faster:() => setBpm(bpm() + 1), tempo:tempoPanel, loop:() => { S.loop = !S.loop; refresh(); }, click:toggleClick, metro:() => { if (Metro.src === 'try') Metro.stop(); else { if (run) { halt(); const k = panelKind; ready(); panelKind = k; } Metro.start('try', () => S.from); } tempoSync(); },
   go:() => { if (run && run.kind === 'follow') { stopFollow(); return; } if (run) { run.kind === 'perform' ? finishPerform(true) : (halt(), ready()); return; } if (S.next === 'stage') { setStage(nextStage()); return; } if (S.next === 'passage') { goPassage(S.pi + 1); return; } S.stage === 'listen' ? startListen() : S.stage === 'T' ? startPerform() : startLearn(); },
   follow:startFollow, unfollow:stopFollow, again:() => { closePanel(); startPerform(); }, up:() => { setTempo(Math.min(100, S.tempo + 10)); closePanel(); startPerform(); }, editpass:editPassages, savepass:savePassages, 'cal-time':calTime, 'cal-touch':calTouch, backup, demo:async () => openScore(await addXml(demoXml(), 'Example'))
@@ -1753,7 +1813,7 @@ document.addEventListener('click', async e => {
   } catch (err) { console.error(err); toast(err.message || 'Something went wrong. Try again.'); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'cvol') { set.clickVol = +e.target.value; saveSet(); } if (e.target.id === 'trange') setBpm(+e.target.value); if (e.target.id === 'bpm') { const v = Math.round(+e.target.value); if (v >= bpmMin() && v <= bpmMax()) setTempo(v / written().bpm * 100, true); } if (e.target.id === 'inp') { set.input = e.target.value; saveSet(); } });
-document.addEventListener('change', e => { if (e.target.id === 'cvol' && !Metro.src && !run) { Sound.start(); Sound.alive().then(ok => { if (ok) Sound.tick(Sound.ctx.currentTime + .06, true); }); } if (e.target.id === 'bpm') { if (+e.target.value > 0) setBpm(+e.target.value); else tempoSync(); } });
+document.addEventListener('change', e => { if (e.target.id === 'cvol' && !Metro.src && !run && Player.on()) { Player.pings = {}; Player.ping('click', () => URL.createObjectURL(Player.wav(Player.click(true), 16000))); } else if (e.target.id === 'cvol' && !Metro.src && !run) { Sound.start(); Sound.alive().then(ok => { if (ok) Sound.tick(Sound.ctx.currentTime + .06, true); }); } if (e.target.id === 'bpm') { if (+e.target.value > 0) setBpm(+e.target.value); else tempoSync(); } });
 document.addEventListener('keydown', e => { if (e.target.id === 'bpm' && e.key === 'Enter') { e.target.blur(); return; } if (e.key === 'Escape') closePanel(); else if (e.key === ' ' && S && $('#panel').hidden && !/BUTTON|INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); acts.go(); } });
 async function take(files) { let last = null, ok = 0; for (const f of files) { try { const id = await addFile(f); ok++; if (id) last = id; } catch (e) { console.error(e); toast(e.message, 6000); } } if (last && ok === 1) await openScore(last); else if (ok) showLibrary(); }
 $('#file').addEventListener('change', async e => { const f = [...e.target.files]; e.target.value = ''; await take(f); });
@@ -1770,7 +1830,7 @@ function demoXml() {
   const dyn = {0:'mp', 4:'f', 6:'p'};
   return `<?xml version="1.0"?><score-partwise version="3.1"><work><work-title>Example: a short walk</work-title></work><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${R.map((r, i) => `<measure number="${i + 1}">${i ? '' : '<attributes><divisions>2</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><direction placement="above"><direction-type><words>Easy</words></direction-type><staff>1</staff><sound tempo="96"/></direction>'}${dyn[i] ? `<direction placement="below"><direction-type><dynamics><${dyn[i]}/></dynamics></direction-type><staff>1</staff></direction>` : ''}${r.split(' ').map(x => n(x, 1, 1)).join('')}<backup><duration>8</duration></backup>${L[i].split(' ').map(x => n(x, 5, 2)).join('')}</measure>`).join('')}</part></score-partwise>`;
 }
-window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, set, addXml, openScore, setRange, noteOn, drawn, Store, barBox};
+window.__bbb = {get S() { return S; }, get run() { return run; }, Midi, Sound, Player, Metro, set, addXml, openScore, setRange, noteOn, drawn, Store, barBox};
 $('#version').textContent = 'Version ' + VERSION;
 setInterval(() => { if (!document.hidden && Midi.acc && Midi.state !== 'on') { const k = Midi.ports(Midi.acc).map(i => i.id + i.name + i.state).join(); if (k !== Midi.seen) { Midi.seen = k; Midi.scan(); } } }, 1500); // for browsers that add a piano without saying so
 (async () => { await Store.open(); if (!navigator.requestMIDIAccess) Midi.state = 'unsupported'; await showLibrary(); ui(); Midi.connect(true); await comeBack(); })();
