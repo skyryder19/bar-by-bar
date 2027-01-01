@@ -19,7 +19,7 @@ const Store = {
   async put(st, o) { if (this.db) await this.tx(st, 'readwrite', s => s.put(o)); else this.mem[st][o.id] = o; },
   async del(st, id) { if (this.db) await this.tx(st, 'readwrite', s => s.delete(id)); else delete this.mem[st][id]; }
 };
-const VERSION = 20; // shown on the page, so it can be read back
+const VERSION = 21; // shown on the page, so it can be read back
 const defaults = {tempoClick:true, learnClick:false, clickVol:70, plain:false, hints:'always', strict:'normal', layout:'auto', size:1, perRow:null, keys:true, needRuns:2, latency:null, latP:null, touch:null, input:'all', soundOut:'phone', other:false, dimOther:true};
 let set = {...defaults}; try { Object.assign(set, JSON.parse(localStorage.getItem('barbybar-settings') || '{}')); } catch (e) {}
 if (set.layout !== 'line') set.layout = 'auto';
@@ -492,7 +492,7 @@ async function startFollow() {
   let ask = null; if (!keys) ask = openMic(r).then(() => null, e => e || new Error('no')); // asked for straight from the tap, as phones require
   $('#fsay').textContent = keys ? 'Setting out the music…' : 'Waiting for the microphone…'; clearMarks(); if (cur) { cur.remove(); cur = null; } result = null; refresh();
   if (ask) { const e = await ask; if (run !== r) { closeMic(r); return; } if (e) { halt(); ready(); micPanel(e); return; } }
-  const at = r.home[0]; S.from = 0; S.to = S.score.measures.length - 1; $('#fsay').textContent = 'Setting out the music…'; await wait(30); await draw(); if (run !== r || S !== S0) return;
+  const at = 0; S.from = 0; S.to = S.score.measures.length - 1; $('#fsay').textContent = 'Setting out the music…'; await wait(30); await draw(); if (run !== r || S !== S0) return;
   r.src = keys ? new Follow.Keys() : r.ear; r.keys = keys; r.tr = new Follow.Tracker(S.score, at); r.bar = -1; r.now = {bar:at, i:r.tr.best, q:S.score.measures[at].start}; awake(r); followShow(r, true); r.last = now(); r.heard = now(); r.timer = setInterval(() => followTick(r), Follow.HOP * 1000);
 }
 async function openMic(r) {
@@ -530,8 +530,8 @@ function followKey(m) { const r = run; if (!r.tr) return; if (!r.keys) { closeMi
 function barBox(m) { const M = S.score.measures[m], p = xOf(M.start + .001); if (!p) return null; const s = p.ch.systems[p.sys], q = m < S.to ? xOf(S.score.measures[m + 1].start + .001) : null, b = m > S.from ? xOf(M.start - .05) : null, first = !b || b.ch !== p.ch || b.sys !== p.sys; return {ch:p.ch, sys:p.sys, s, l:first ? s.l : p.x - 15, r:q && q.ch === p.ch && q.sys === p.sys ? q.x - 15 : s.r}; }
 function followShow(r, jump) {
   if (r.busy) return; // the page is being set out again, for a turned phone
-  const m = r.now.bar, on = r.keys || !!r.tr.hears; if (m !== r.bar || on !== r.on || !r.el) { r.on = on; r.bar = m; const b = barBox(m); if (b) { if (!r.el || r.el.parentNode !== b.ch.marks) { if (r.el) r.el.remove(); r.el = document.createElement('div'); r.el.className = 'fbox'; b.ch.marks.appendChild(r.el); } Object.assign(r.el.style, {left:b.l + 'px', top:b.s.top - 8 + 'px', width:Math.max(20, b.r - b.l) + 'px', height:b.s.bot - b.s.top + 16 + 'px'}); }
-    $('#fsay').innerHTML = `<b>Bar ${esc(label(m))}</b> ${on ? 'Following your piano' : 'Waiting for your piano'}`; }
+  const m = r.now.bar, on = r.keys ? !r.tr.start : !!r.tr.hears; if (on) r.been = true; if (m !== r.bar || on !== r.on || !r.el) { r.on = on; r.bar = m; const b = barBox(m); if (b) { if (!r.el || r.el.parentNode !== b.ch.marks) { if (r.el) r.el.remove(); r.el = document.createElement('div'); r.el.className = 'fbox'; b.ch.marks.appendChild(r.el); } Object.assign(r.el.style, {left:b.l + 'px', top:b.s.top - 8 + 'px', width:Math.max(20, b.r - b.l) + 'px', height:b.s.bot - b.s.top + 16 + 'px'}); }
+    $('#fsay').innerHTML = `<b>Bar ${esc(label(m))}</b> ${on ? 'Following your piano' : r.been ? 'Waiting for your piano' : 'Play, or tap a bar'}`; }
   if (r.free > now()) return; // the player is looking around the page
   const p = xOf(Math.max(S.score.measures[m].start + .001, r.now.q || 0)); if (p && S.mode !== 'line') follow(p, p.ch.systems[p.sys], $('#paper'), jump); else if (p) { const paper = $('#paper'), x = p.ch.el.offsetLeft + p.x, v = paper.clientWidth, off = x - paper.scrollLeft; if (off > v * .7 || off < 30) glide(paper, 'scrollLeft', x - v * .2); }
 }

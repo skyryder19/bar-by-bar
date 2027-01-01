@@ -61,13 +61,12 @@ function moments(score) {
 }
 
 /* Chosen by trying many settings on played practice sessions, then checked on others. */
-const T = {kA:16.2, kS:1.18, onA:.162, onS:6.16, jump:.000986, jumpStill:.0264, skip:.03, hz:.319, noA:.004, mid:.192, far:.004, near:1.5, fwd:.276, st:.002, back:13, ahead:3, win:32.4, winStill:8.78, keep:.992, hop:.841, hopN:5};
+const T = {kA:16.2, kS:1.18, onA:.162, onS:6.16, jump:.000986, jumpStill:.0264, skip:.03, hz:.319, noA:.004, mid:.192, far:.004, near:1.5, fwd:.276, st:.002, back:4, ahead:3, hop:.841, hopN:5};
 /* A chance for every moment in the score: just struck, or sounding on. A strike moves it forward, skips or goes back;
    without one it stays where it is, however long the pause. */
 class Line {
   constructor(n) { this.A = new Float64Array(n); this.S = new Float64Array(n); this.age = new Float64Array(n); this.n = n; this.R = null; }
   clear() { this.A.fill(0); this.S.fill(0); this.age.fill(9); }
-  copy(o) { this.A.set(o.A); this.S.set(o.S); this.age.set(o.age); }
   /* One look. Answers how well the line explains what was heard, as a logarithm. */
   step(ev, eA, eS, fit, on, J, pace, keys, start) {
     const {n, A, S, age, R} = this, nA = new Float64Array(n), nS = new Float64Array(n), P = new Float64Array(n); let sum = 0; for (let i = 0; i < n; i++) sum += A[i] + S[i]; if (!(sum > 0)) return null;
@@ -80,17 +79,17 @@ class Line {
     if (!(z > 0)) return null; for (let i = 0; i < n; i++) { A[i] = nA[i] / z; S[i] = nS[i] / z; if (A[i] + S[i] < 1e-15) { A[i] = 0; S[i] = Math.max(0, S[i]); } age[i] = P[i]; } return Math.log(z / sum);
   }
 }
-/* Two of them run side by side. One only knows the bars around the place shown, and that is the one on the screen. The other
-   may go anywhere, and takes over only once it has explained the playing clearly better for a while: much in a piece sounds alike. */
+/* It only ever looks at the bars around the place shown: much in a piece sounds alike, and a player who goes to another part of it
+   says so with a tap. */
 class Tracker {
   constructor(score, at = 0) {
-    this.score = score; this.ev = moments(score); const n = this.n = this.ev.length; this.by = new Line(n); this.all = new Line(n); this.eA = new Float64Array(n); this.eS = new Float64Array(n); this.nb = score.measures.length;
+    this.score = score; this.ev = moments(score); const n = this.n = this.ev.length; this.by = new Line(n); this.eA = new Float64Array(n); this.eS = new Float64Array(n); this.nb = score.measures.length;
     this.pace = 1.15; this.t = 0; this.quiet = 0; this.log = []; this.open = 0; this.rings = []; this.back = []; this.place(at);
   }
   /* Put it at a bar, the tapped one or where the passage starts, to wait there for the first strike. */
-  place(bar) { let i = this.ev.findIndex(e => e.m >= bar); if (i < 0) i = this.n - 1; this.by.clear(); this.all.clear(); this.by.S[i] = this.all.S[i] = 1; this.start = 1; this.bar = this.ev[i].m; this.best = i; this.sure = 1; this.log = []; this.hold = 0; this.want = -1; this.lead = 0; this.hits = 0; this.Rb = -1; return this.bar; }
-  reach(i, wide) { // how likely a fresh start here is: bar lines near the last place come first
-    const e = this.ev[i], d = e.m - this.bar; if (!wide && (d < -T.back || d > T.ahead)) return 0; const near = d === 0 || d === -1 ? T.near : d < 0 ? (d >= -4 ? 1 : d >= -12 ? T.mid : T.far) : d <= 2 ? T.fwd : d <= 8 ? T.fwd * .2 : T.far * .5; if (e.bar) return near; return d < -12 || d > 8 ? 0 : near * (Math.abs(e.q - Math.round(e.q)) < .01 ? .12 : .03);
+  place(bar) { let i = this.ev.findIndex(e => e.m >= bar); if (i < 0) i = this.n - 1; this.by.clear(); this.by.S[i] = 1; this.start = 1; this.bar = this.ev[i].m; this.best = i; this.sure = 1; this.log = []; this.hold = 0; this.want = -1; this.Rb = -1; return this.bar; }
+  reach(i) { // how likely a fresh start here is: bar lines near the last place come first, and nothing more than a few bars off
+    const e = this.ev[i], d = e.m - this.bar; if (d < -T.back || d > T.ahead) return 0; const near = d === 0 || d === -1 ? T.near : d < 0 ? (d >= -4 ? 1 : d >= -12 ? T.mid : T.far) : d <= 2 ? T.fwd : d <= 8 ? T.fwd * .2 : T.far * .5; if (e.bar) return near; return d < -12 || d > 8 ? 0 : near * (Math.abs(e.q - Math.round(e.q)) < .01 ? .12 : .03);
   }
   /* Only a piano moves it. Until one is heard it stays put and keeps the last half second, so that the first notes still count. */
   sound(f) {
@@ -100,17 +99,14 @@ class Tracker {
     let out; this.t -= HOP * (this.back.length - 1); for (const b of this.back) out = this.step(b); this.back = []; return out;
   }
   step(f) {
-    this.t += HOP; const n = this.n, ev = this.ev, hit = f.flux > T.onA * .6; if (hit && this.quiet > .6) this.fresh = this.t; this.quiet = hit ? 0 : this.quiet + HOP;
+    this.t += HOP; const n = this.n, ev = this.ev, hit = f.flux > T.onA * .6; this.quiet = hit ? 0 : this.quiet + HOP;
     const o = 1 / (1 + Math.exp(-(f.flux - T.onA) * T.onS * 2)), on = Math.min(.985, Math.max(.01, o)); let nl = 0, nd = 0; for (let b = 0; b < N; b++) { nl += f.L[b] * f.L[b]; nd += f.D[b] * f.D[b]; } nl = Math.sqrt(nl); nd = Math.sqrt(nd);
     if (nl < 1e-3 || (this.start && on < .5)) return this.show(); // silence says nothing, so stay
-    if (on > .5 && !(this.on > .5)) this.hits++; this.on = on; const still = this.quiet > .6 || this.t - (this.fresh || -9) < .3, J = this.start ? T.st : this.quiet > .6 ? T.jumpStill : T.jump, loud = Math.min(1, nl / 4);
+    const J = this.start ? T.st : this.quiet > .6 ? T.jumpStill : T.jump, loud = Math.min(1, nl / 4);
     this.eS.fill(-1); const fit = i => { const p = ev[i].on, q = ev[i].all; let ca = 0, cs = 0; if (on > .02 && nd) { for (let b = 0; b < N; b++) ca += p[b] * f.D[b]; ca /= nd; } for (let b = 0; b < N; b++) cs += q[b] * f.L[b]; cs /= nl; this.eA[i] = Math.exp(T.kA * (ca - .55)); this.eS[i] = Math.exp(T.kS * loud * (cs - .6)); }; // worked out only where it's needed
-    if (this.Rb !== this.bar) { this.by.R = this.sum1(ev.map((_, i) => this.reach(i, false))); this.all.R = this.sum1(ev.map((_, i) => this.reach(i, true))); this.Rb = this.bar; }
-    const st = this.start ? this.best : -1, a = this.by.step(ev, this.eA, this.eS, fit, on, J, this.pace, f.keys, st), b = this.all.step(ev, this.eA, this.eS, fit, on, J, this.pace, f.keys, st);
-    if (a === null && b !== null) this.by.copy(this.all); this.lead = Math.max(-1, this.lead * T.keep + (a === null || b === null ? 0 : b - a));
-    if (this.start && on > .5) this.start = 0; if (this.lead > (this.t - (this.fresh || -99) < 4 ? T.winStill : T.win)) { this.by.copy(this.all); this.lead = 0; this.hold = 0; } return this.show();
+    if (this.Rb !== this.bar) { const r = ev.map((_, i) => this.reach(i)), s = r.reduce((a, b) => a + b, 0) || 1; this.by.R = Float64Array.from(r, x => x / s); this.Rb = this.bar; }
+    this.by.step(ev, this.eA, this.eS, fit, on, J, this.pace, f.keys, this.start ? this.best : -1); if (this.start && on > .5) this.start = 0; return this.show();
   }
-  sum1(r) { const s = r.reduce((a, b) => a + b, 0) || 1; return Float64Array.from(r, x => x / s); }
   /* Decide what to show: forward to the next bar at once, anything else only when it's clear. */
   show() {
     const {A, S} = this.by, pb = new Float64Array(this.nb); let bi = 0, bv = 0; for (let i = 0; i < this.n; i++) { const v = A[i] + S[i]; pb[this.ev[i].m] += v; if (v > bv) { bv = v; bi = i; } } if (!(bv > 0)) return {bar:this.bar, i:this.best, sure:0};
